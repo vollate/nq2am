@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { AgentSettings, AgentSettingsView } from "../../src/agent/types.js";
-import { getDataDir } from "../../src/fetchers/auth.js";
+import { getDataDir } from "../../src/dataDir.js";
 import { validateBaseUrl } from "./security.js";
 import { atomicJson } from "./storage.js";
 

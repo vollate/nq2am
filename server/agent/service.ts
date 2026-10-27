@@ -1,9 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { AgentRun, AgentSettings } from "../../src/agent/types.js";
-import { type AppleApiSession, createAppleApiSession } from "../../src/apple/api.js";
-import { loadArtistAliasCatalogSnapshot } from "../../src/apple/artistAliasCatalog.js";
-import { getDataDir } from "../../src/fetchers/auth.js";
+import { getDataDir } from "../../src/dataDir.js";
+import { type AppleApiSession, createAppleApiSession, loadArtistAliasCatalogSnapshot } from "../../src/index.js";
 import type { AppleMatchResult, MatchPreferences } from "../../src/types.js";
 import { getPreferences } from "../preferences.js";
 import { getTask, persistTasks, type Task } from "../state.js";

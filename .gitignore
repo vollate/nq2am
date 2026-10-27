@@ -7,3 +7,4 @@ page_example/
 .DS_Store
 studio/.mastra/
 studio/.env*
+.claude

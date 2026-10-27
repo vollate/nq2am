@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { AgentRun } from "../src/agent/types.js";
 import { normalizeLegacyAppleRequestFailures } from "../src/apple/requestFailure.js";
-import { getDataDir } from "../src/fetchers/auth.js";
+import { getDataDir } from "../src/dataDir.js";
 import type { AppleMatchReport, MusicProvider, NormalizedPlaylist, NormalizedTrack } from "../src/types.js";
 import { interruptAgentTask } from "./agent/recovery.js";
 import { atomicJson } from "./agent/storage.js";

@@ -1,6 +1,6 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { getDataDir } from "../src/fetchers/auth.js";
+import { getDataDir } from "../src/dataDir.js";
 import { CURRENT_SCORING_VERSION, DEFAULT_MATCH_PREFERENCES, type MatchPreferences } from "../src/types.js";
 
 const STORE_PATH = join(getDataDir(), "preferences.json");

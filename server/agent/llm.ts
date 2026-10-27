@@ -1,5 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { AgentConnectionTest, AgentSettings, AgentUsage } from "../../src/agent/types.js";
+import { AGENT_LIMITS } from "./budget.js";
 import { validateBaseUrl } from "./security.js";
 import { type AgentTrace, redact } from "./storage.js";
 
@@ -42,14 +43,13 @@ export function responseUsage(value: any): AgentUsage {
 
 export function validateAssistant(value: unknown): Message & { tool_calls: ToolCall[] } {
   const msg = value as any;
-  if (!msg || msg.role !== "assistant" || !Array.isArray(msg.tool_calls) || msg.tool_calls.length === 0)
+  if (msg?.role !== "assistant" || !Array.isArray(msg.tool_calls) || msg.tool_calls.length === 0)
     throw new AgentError("Model did not return tool calls", true);
   if (msg.tool_calls.length > 17) throw new AgentError("Too many tool calls");
   const ids = new Set<string>();
   for (const call of msg.tool_calls) {
     if (
-      !call ||
-      call.type !== "function" ||
+      call?.type !== "function" ||
       typeof call.id !== "string" ||
       !call.id ||
       call.id.length > 200 ||
@@ -97,8 +97,8 @@ export class ChatClient {
     tools: unknown[],
     signal: AbortSignal,
     trace: AgentTrace,
-    maxRequests = 8,
-    maxOutputTokens = 2048
+    maxRequests: number = AGENT_LIMITS.llmRequests,
+    maxOutputTokens: number = AGENT_LIMITS.outputTokens
   ): Promise<Message & { tool_calls: ToolCall[] }> {
     const endpoint = `${validateBaseUrl(this.settings.baseUrl)}/chat/completions`;
     const capabilityKey = `${endpoint}\0${this.settings.model}`;
@@ -117,12 +117,13 @@ export class ChatClient {
         tool_choice: "auto",
         [parameter]: maxOutputTokens
       };
-      if (Buffer.byteLength(JSON.stringify(body)) > 128 * 1024) throw new AgentError("Model context exceeds 128 KiB");
+      if (Buffer.byteLength(JSON.stringify(body)) > AGENT_LIMITS.contextBytes)
+        throw new AgentError("Model context exceeds 128 KiB");
       await trace({ event: "request", request: this.requests + 1, body });
       signal.throwIfAborted();
       this.requests++;
       const started = this.now();
-      const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(60000)]);
+      const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(AGENT_LIMITS.requestMs)]);
       let response: Response;
       let text: string;
       try {

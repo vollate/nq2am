@@ -18,7 +18,7 @@
 
 ## 运行边界与诊断
 
-每批串行、每首最多 8 次 LLM HTTP 请求（含重试）、16 次查询、180 秒；单次请求 60 秒，输出上限 2048 tokens。每次上下文最大 128 KiB，超出时结束该曲而不裁剪历史。网络错误、429、5xx 最多重试一次，Retry-After 最多等待 10 秒。优先 `max_tokens`，仅明确不支持时切换 `max_completion_tokens`，按 endpoint/model 记忆。
+每批串行、每首最多 8 次 LLM HTTP 请求（含重试）、16 次查询、180 秒；其中最多 15 次用于模型探索，第 16 次留给服务端账户区验证。单次请求 60 秒，输出上限 2048 tokens。每次上下文最大 128 KiB，超出时结束该曲而不裁剪历史。网络错误、429、5xx 最多重试一次，Retry-After 最多等待 10 秒。优先 `max_tokens`，仅明确不支持时切换 `max_completion_tokens`，按 endpoint/model 记忆。
 
 工具选择使用 `tool_choice: auto`，兼容 DeepSeek 默认思考模式（该模式拒绝 `required`）；响应仍必须包含有效工具调用，纯文本不会视为成功。连接测试也使用 2048-token 上限，给思考模式留出空间。HTTP 错误仅展示和记录经过脱敏、限长的 message/code/type/param，不保存供应商回显的完整错误对象。
 
@@ -34,13 +34,29 @@ macOS 默认数据目录：`~/Library/Application Support/nq2am/`，可用 `NQ2A
 
 共享前缀是固定版本 system prompt 和固定顺序工具定义；动态数据仅在 user/tool 消息，历史只追加。`cachedTokens: null` 表示供应商未提供统计，`0` 表示实际报告为零；真实命中率取决于供应商，不承诺固定命中率。
 
+## v2：结论纠正、收束与证据门槛
+
+协议为 `song-match-agent-v2.1`。不修改旧日志，也不自动重跑旧结果；新协议仅用于之后手动发起的运行。
+
+**允许明确说没有合适匹配。** `no_match` 是正常完成，不是执行失败：在允许地区做合理搜索后结果为空，或只有明确不兼容的录音，可以直接提交，不必硬选候选，也不必耗尽预算。理由应限定为「当前检索范围内未找到合适录音」，不是断言歌曲在任何地方都不存在。存在可能候选但身份未明、调查未完成时用 `uncertain`；仅仅预算耗尽不能作为不存在的证据。两种结论都保留原选择，不会自动清空已有匹配。
+
+1. **结论纠正**：`complete_match` 的 JSON/schema、非法引用或跨字段错误会返回配对的 tool result，包含错误字段、字符上限及可复制的证据引用。最多给一次重提机会，消耗原来的 HTTP/时间预算；传输重试仍计入 8 次。再次无效、没有剩余额度或纠正轮又要求搜索则失败。不会静默裁剪理由、改写引用或放宽校验。未知工具、混合结论调用、取消、认证与持久化故障不走此纠错流程。模型未返回工具调用仍按原有致命能力错误处理。
+2. **预算可见**：初始输入和新 tool result 附带 `runtime`，记录剩余 HTTP/查询/时间以及 `finishRequired`。剩余 HTTP 不超过 2 次、探索已用完 15 次或时间不足 30 秒时收束；已进入收束阶段的查询返回拒绝，不执行 Apple 请求。纠正机会不保证预留成功：HTTP 重试也消耗额度，绝不额外发送第 9 次。查询被拒绝不是搜索无结果，不自动生成 `no_match`。
+3. **证据可复制**：成功查询返回 `evidenceRef`（真实 tool_call_id）；候选仍使用 `candidateKey`。失败、被拒绝的调用不成为合法证据。`matched` 必须引用已展示的候选；`no_match / uncertain` 必须省略 candidateKey。理由建议 200–400 字符、硬上限 600（JS 字符串长度口径）。
+4. **保守身份检查**：程序基于本批冻结的别名快照检查名称关系，而不依赖模型是否主动引用歧义查询。候选的完整艺人署名至少需要一个明确归一化名称或非歧义别名关系；联合署名拆分后则要求每一项都有源端明确署名支持，不能从乐队名字的片段推断成员。仅标题中的共同客串艺人不够。显式版本冲突、未解决的艺人身份、异常时长不能被“可能是艺名/合集版本”等自由文本豁免，服务端降为 `uncertain`，保留原选择。时长沿用普通评分模块的强一致边界 `durationSimilarity >= 0.96`（约 3.12 秒以内）；缺少时长标记 unknown，不伪造零值或自动认定冲突。外区映射的目标也要通过这些检查。完整 `assessment` 随最终结论保存，候选页只提供精简状态以控制上下文大小。此门槛不是匹配正确性的证明，也不是重新套用旧候选的总分阈值；异名组合关系未知时可能增加 uncertain，仍需人工标注评估。
+5. **搜索分页**：`search_apple_music` 可传可选 offset（默认 0），保留上游顺序，返回 `hasMore / nextOffset`。只有供应商明确给出总数时才填 total，否则 null。正常 Apple session 支持上游分页；旧注入适配器只有 `search()` 时，只能翻已取得的缓存页，缓存末尾 hasMore 为 null，不冒充目录遍历完成。任何 next URL 仅用于提取受限 offset，不直接访问其主机；每次翻页计入探索预算。普通匹配的 `search()` 仍保持原有 15 条接口。
+
+所有合法历史消息及 provider 必需字段保持不变，只追加反馈。输出截断时不执行残缺工具参数，也不自动调高 2048 上限。Studio 中被拒绝的工具节点保留错误，纠正后的最终结果单独显示；完成状态不代表中间没有错误。
+
 ## Mastra Studio 观测
 
 `pnpm studio` 启动独立的本地观测界面；打开/刷新 Traces 会自动发现所有批次的新日志，无需 `pnpm studio:sync`。当前原生 Auto refresh 在 LibSQL 模式下不会自动重拉列表，查看新批次时直接刷新页面即可。它只读日志，不接管 Agent、不重跑匹配。旧日志缺少时间戳时会跳过并报告，不能直接绘制时间轴。详见 [启动、限制与安全说明](mastra-studio.md)。
 
 ## 验证
 
-离线测试：`tests/agent-core.test.ts`、`tests/agent-settings.test.ts`、`tests/agent-service.test.ts`，均使用假 LLM/Apple session，不消耗 LLM 配额。
+离线测试：`tests/agent-core.test.ts`、`tests/agent-settings.test.ts`、`tests/agent-service.test.ts`，均使用假 LLM/Apple session，不消耗 LLM 配额。新增 `tests/agent-quality.test.ts` 用合成数据复现真实故障边界，不提交整份私人日志，也不把旧 matched 当作人工真值；`tests/agent-pagination.test.ts` 检查实际 Apple session 的分页协议和普通匹配兼容性。Studio 集成测试验证真实 runner 的拒绝/纠正日志投影。
+
+这些测试证明控制流程与安全边界，不证明模型准确率提高。真实模型对照需要单独授权，记录正确匹配、正确弃权、错误替换、执行失败、token 和耗时；没有标注集时不报告“准确率”。
 
 运行：
 

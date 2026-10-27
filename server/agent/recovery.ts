@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { getDataDir } from "../../src/fetchers/auth.js";
+import { getDataDir } from "../../src/dataDir.js";
 import type { Task } from "../state.js";
 import { AgentLog } from "./storage.js";
 

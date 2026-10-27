@@ -6,7 +6,8 @@ export type {
   AppleApiRequestMetric,
   AppleApiSession,
   AppleApiSessionOptions,
-  AppleApiSessionStats
+  AppleApiSessionStats,
+  AppleSearchPage
 } from "./apple/api.js";
 export {
   appleCreatePlaylist,

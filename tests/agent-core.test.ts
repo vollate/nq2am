@@ -65,7 +65,7 @@ function complete(key = "candidate-1") {
 }
 function sequence(responses: Array<() => Response>, bodies: any[] = []): Transport {
   return (async (_url, init) => {
-    bodies.push(JSON.parse(init!.body as string));
+    bodies.push(JSON.parse(init?.body as string));
     const next = responses.shift();
     assert.ok(next, "unexpected request");
     return next();
@@ -108,7 +108,7 @@ test("Agent prefix is byte-stable across tracks; history and provider protocol f
   );
   assert.equal(first.result.selectionSource, "agent");
   assert.equal(second.result.selectionSource, "agent");
-  assert.equal(first.result.candidates![0].score, 0.1, "no old score threshold veto");
+  assert.equal(first.result.candidates?.[0].score, 0.1, "no old score threshold veto");
   assert.equal(bodies[0].messages[0].content, SYSTEM_PROMPT);
   assert.deepEqual(bodies[0].tools, AGENT_TOOLS);
   assert.equal(JSON.stringify({ system: bodies[0].messages[0].content, tools: bodies[0].tools }), SHARED_PREFIX);
@@ -219,10 +219,17 @@ for (const [label, makeCalls, override] of [
   ["multiple conclusion calls", () => [complete(), call("get_track_candidates", { offset: 0, limit: 1 })], {}]
 ] as Array<[string, () => unknown[], Partial<TrackExecution>]>) {
   test(`Agent rejects ${label} without modifying the original selection`, async () => {
-    const input = execution(sequence([() => response(makeCalls())]), override);
+    const input = execution(
+      sequence([
+        () => response(makeCalls()),
+        () => response(makeCalls().map((c: any) => ({ ...c, id: `${c.id}-correction` })))
+      ]),
+      override
+    );
     const result = await runAgentTrack(input);
     const { agentAttempt, ...rest } = result.result;
-    assert.equal(agentAttempt?.status, "failed");
+    assert.equal(agentAttempt?.status, label === "recording conflict despite injection" ? "completed" : "failed");
+    if (label === "recording conflict despite injection") assert.equal(agentAttempt?.outcome, "uncertain");
     assert.deepEqual(rest, input.original);
   });
 }
@@ -267,11 +274,19 @@ test("no-tool responses terminate the batch; output/context/query/request limits
           response(
             Array.from({ length: 16 }, (_, i) => call("get_track_candidates", { offset: 0, limit: 1 }, `q${i}`))
           ),
-        () => response([call("get_track_candidates", { offset: 0, limit: 1 }, "q16")])
+        () =>
+          response([
+            call(
+              "complete_match",
+              { outcome: "uncertain", reason: "Budget exhausted without sufficient evidence", evidence: [] },
+              "finish"
+            )
+          ])
       ])
     )
   );
-  assert.match(queryLimited.result.agentAttempt?.error ?? "", /Query tool limit/);
+  assert.equal(queryLimited.result.agentAttempt?.outcome, "uncertain");
+  assert.equal(queryLimited.result.selectedId, "old");
 });
 
 test("repeated Apple queries use the batch cache but keep paired tool responses", async () => {
@@ -310,7 +325,7 @@ test("connection test supports DeepSeek thinking mode without forcing required t
   let requests = 0;
   const transport = (async (_url, init) => {
     requests++;
-    const body = JSON.parse(init!.body as string);
+    const body = JSON.parse(init?.body as string);
     if (body.tool_choice !== "auto")
       return new Response(
         JSON.stringify({ error: { message: "tool_choice required is not supported in thinking mode" } }),
@@ -520,7 +535,9 @@ test("ambiguous alias evidence cannot authorize a match", async () => {
       ])
   ]);
   const result = await runAgentTrack(execution(transport, { aliases }));
-  assert.match(result.result.agentAttempt?.error ?? "", /Ambiguous aliases/);
+  assert.equal(result.result.agentAttempt?.outcome, "uncertain");
+  assert.match(result.result.agentAttempt?.reason ?? "", /ambiguous_alias_reference/);
+  assert.equal(result.result.selectedId, "old");
 });
 
 test("schemas reject unknown fields, oversized alias/query/page arguments", () => {

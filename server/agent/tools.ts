@@ -1,12 +1,13 @@
 import type { AgentAliasResult, AgentCandidateView, AgentConclusion } from "../../src/agent/types.js";
-import type { AppleApiSession, AppleSong } from "../../src/apple/api.js";
-import { REVIEWED_ARTIST_ALIASES } from "../../src/apple/artistAliases.js";
+import type { AppleApiSession, AppleSearchPage, AppleSong } from "../../src/apple/api.js";
 import type { ArtistAliasSnapshot } from "../../src/apple/artistAliasIndex.js";
 import { aliasKey, parseRecordingMetadata } from "../../src/apple/recordingMetadata.js";
-import { compareVersionRelation } from "../../src/apple/versionSemantics.js";
+import { compareVersionRelation, REVIEWED_ARTIST_ALIASES } from "../../src/index.js";
 import type { AppleCandidate, AppleMatchResult, MatchPreferences } from "../../src/types.js";
+import { assessCandidate } from "./assessment.js";
+import { AGENT_LIMITS } from "./budget.js";
 import { AgentError } from "./llm.js";
-import { parseToolArguments } from "./protocol.js";
+import { parseToolArguments, ToolValidationError } from "./protocol.js";
 import type { AgentTrace } from "./storage.js";
 
 export function lookupAliases(names: string[], snapshot: ArtistAliasSnapshot): AgentAliasResult {
@@ -35,10 +36,12 @@ export function lookupAliases(names: string[], snapshot: ArtistAliasSnapshot): A
   };
 }
 
-export type QueryCache = Map<string, AppleSong[]>;
+export type QueryCache = Map<string, AppleSong[] | AppleSearchPage>;
+
 export function versionConflict(source: string, candidate: string): boolean {
   return compareVersionRelation(parseRecordingMetadata(source), parseRecordingMetadata(candidate)) === "conflict";
 }
+
 function fromSong(song: AppleSong, storefront: string): AppleCandidate {
   if (
     !song ||
@@ -72,6 +75,7 @@ export class TrackTools {
   private readonly ambiguousAliasEvidence = new Set<string>();
   private readonly originalKeys: string[] = [];
   queries = 0;
+
   constructor(
     readonly original: AppleMatchResult,
     private readonly session: AppleApiSession,
@@ -85,6 +89,7 @@ export class TrackTools {
     for (const candidate of original.candidates ?? [])
       this.originalKeys.push(this.register(structuredClone(candidate)));
   }
+
   private register(candidate: AppleCandidate): string {
     const identity = `${candidate.storefront ?? "unknown"}:${candidate.id}`;
     const existing = this.known.get(identity);
@@ -94,9 +99,11 @@ export class TrackTools {
     this.candidates.set(key, candidate);
     return key;
   }
+
   private view(key: string): AgentCandidateView {
     this.evidence.add(key);
     const c = this.candidates.get(key)!;
+    const assessment = assessCandidate(this.original.track, c, this.aliases, this.accountStore);
     return {
       candidateKey: key,
       name: c.name,
@@ -104,26 +111,47 @@ export class TrackTools {
       albumName: c.albumName,
       durationMs: c.durationMs,
       isrc: c.isrc,
-      storefront: c.storefront
+      storefront: c.storefront,
+      releaseDate: c.releaseDate,
+      // Compact per-candidate feedback avoids repeating full source metadata in every page.
+      // Full evidence/measurements are persisted with the validated conclusion.
+      assessment: {
+        titleNormalizedEqual: assessment.title.normalizedEqual,
+        artistIdentity: assessment.artistIdentity.status,
+        version: assessment.version,
+        duration: assessment.duration.status,
+        durationDeltaMs: assessment.duration.deltaMs,
+        blockers: assessment.blockers
+      }
     };
   }
+
   initialCandidates(): AgentCandidateView[] {
     return this.originalKeys.slice(0, 5).map((key) => this.view(key));
   }
-  private count(): void {
-    this.signal.throwIfAborted();
-    if (++this.queries > 16) throw new AgentError("Query tool limit exceeded");
+
+  allowedEvidence(): { allowedEvidence: string[]; evidenceListTruncated: boolean } {
+    return { allowedEvidence: [...this.evidence].slice(0, 40), evidenceListTruncated: this.evidence.size > 40 };
   }
+
+  private count(maximum: number = AGENT_LIMITS.queries): void {
+    this.signal.throwIfAborted();
+    if (this.queries >= maximum) throw new AgentError("Query tool limit exceeded");
+    this.queries++;
+  }
+
   private store(value: string): string {
     if (!/^[a-z]{2}$/.test(value)) throw new AgentError("Invalid storefront");
     if (!this.prefs.nativeSearch && value !== this.accountStore && value !== this.prefs.storefront)
       throw new AgentError("Cross-store search disabled");
     return value;
   }
+
   private async query(kind: "search" | "isrc", term: string, store: string): Promise<AppleCandidate[]> {
     this.signal.throwIfAborted();
     const key = JSON.stringify([kind, store, term]);
-    let songs = this.cache.get(key);
+    const cached = this.cache.get(key);
+    let songs = Array.isArray(cached) ? cached : undefined;
     if (!songs) {
       try {
         songs =
@@ -137,12 +165,63 @@ export class TrackTools {
       this.signal.throwIfAborted();
       this.cache.set(key, songs);
     }
-    return songs.map((song) => fromSong(song, store)).sort((a, b) => a.id.localeCompare(b.id));
+    return songs.map((song) => fromSong(song, store));
   }
+
+  private async searchPage(term: string, store: string, offset: number, limit: number) {
+    if (!this.session.searchPage) {
+      // Legacy adapters expose just one fetched upstream page; its end is NOT catalog exhaustion.
+      const fetched = await this.query("search", term, store);
+      const page = fetched.slice(offset, offset + limit);
+      const more = offset + page.length < fetched.length;
+      return {
+        candidates: page.map((c) => this.view(this.register(c))),
+        offset,
+        total: null,
+        hasMore: more ? true : null,
+        nextOffset: more ? offset + page.length : null,
+        pagination: "cached-page-only",
+        fetchedCount: fetched.length
+      };
+    }
+    const key = JSON.stringify(["search-page", store, term, offset, limit]);
+    const cached = this.cache.get(key);
+    let page = cached && !Array.isArray(cached) ? cached : undefined;
+    if (!page) {
+      try {
+        page = await this.session.searchPage(term, store, offset, limit, this.signal);
+      } catch {
+        this.signal.throwIfAborted();
+        throw new AgentError("Apple catalog query failed");
+      }
+      this.signal.throwIfAborted();
+      if (
+        !page ||
+        !Array.isArray(page.songs) ||
+        page.songs.length > limit ||
+        ![true, false, null].includes(page.hasMore) ||
+        (page.hasMore === true &&
+          (!Number.isSafeInteger(page.nextOffset) || page.nextOffset! <= offset || page.nextOffset! > 100000)) ||
+        (page.hasMore !== true && page.nextOffset !== null) ||
+        (page.total !== null && (!Number.isSafeInteger(page.total) || page.total < offset + page.songs.length))
+      )
+        throw new AgentError("Invalid Apple catalog page");
+      this.cache.set(key, page);
+    }
+    return {
+      candidates: page.songs.map((song) => this.view(this.register(fromSong(song, store)))),
+      offset,
+      total: page.total,
+      hasMore: page.hasMore,
+      nextOffset: page.nextOffset,
+      pagination: "catalog"
+    };
+  }
+
   async execute(name: string, text: string, callId: string): Promise<unknown> {
     const args = parseToolArguments(name, text);
     if (name === "complete_match") throw new AgentError("Conclusion must be validated separately");
-    this.count();
+    this.count(AGENT_LIMITS.explorationQueries);
     let output: unknown;
     if (name === "lookup_artist_aliases") {
       const aliases = lookupAliases(args.names, this.aliases);
@@ -152,37 +231,63 @@ export class TrackTools {
       output = {
         offset: args.offset,
         total: this.originalKeys.length,
+        hasMore: args.offset + args.limit < this.originalKeys.length,
+        nextOffset: args.offset + args.limit < this.originalKeys.length ? args.offset + args.limit : null,
         candidates: this.originalKeys.slice(args.offset, args.offset + args.limit).map((key) => this.view(key))
       };
+    else if (name === "search_apple_music")
+      output = await this.searchPage(args.term, this.store(args.storefront), args.offset ?? 0, args.limit);
     else {
-      const store = this.store(args.storefront);
-      const candidates = (
-        await this.query(name === "search_apple_music" ? "search" : "isrc", args.term ?? args.isrc, store)
-      ).slice(0, args.limit ?? 10);
+      const candidates = (await this.query("isrc", args.isrc, this.store(args.storefront))).slice(0, 10);
       output = {
         offset: 0,
-        total: candidates.length,
+        total: null,
+        hasMore: null,
+        nextOffset: null,
         candidates: candidates.map((candidate) => this.view(this.register(candidate)))
       };
     }
     this.evidence.add(callId);
     return output;
   }
+
   async complete(text: string): Promise<{ conclusion: AgentConclusion; selected?: AppleCandidate }> {
     const conclusion = parseToolArguments("complete_match", text) as AgentConclusion;
     this.signal.throwIfAborted();
-    if (conclusion.evidence.some((ref) => !this.evidence.has(ref))) throw new AgentError("Unknown evidence reference");
+    if (conclusion.evidence.some((ref) => !this.evidence.has(ref)))
+      throw new ToolValidationError(
+        "UNKNOWN_EVIDENCE",
+        "Unknown evidence reference; copy exposed candidateKeys or successful evidenceRef values",
+        [{ path: "evidence", message: "ISRCs and invented tool-name labels are not references" }]
+      );
     if (conclusion.outcome !== "matched") {
-      if (conclusion.candidateKey) throw new AgentError("Non-match conclusion cannot select a candidate");
+      if (conclusion.candidateKey)
+        throw new ToolValidationError("NON_MATCH_CANDIDATE", "Non-match conclusion cannot select a candidate", [
+          { path: "candidateKey", message: "Omit this field entirely for no_match or uncertain" }
+        ]);
       return { conclusion };
     }
-    if (conclusion.evidence.some((ref) => this.ambiguousAliasEvidence.has(ref)))
-      throw new AgentError("Ambiguous aliases cannot prove artist identity");
-    const candidate = conclusion.candidateKey ? this.candidates.get(conclusion.candidateKey) : undefined;
+    const candidate =
+      conclusion.candidateKey && this.evidence.has(conclusion.candidateKey)
+        ? this.candidates.get(conclusion.candidateKey)
+        : undefined;
     if (!candidate || !conclusion.evidence.includes(conclusion.candidateKey!))
-      throw new AgentError("Unknown or uncited candidateKey");
-    if (versionConflict(this.original.track.originalName, candidate.name))
-      throw new AgentError("Explicit recording version conflict");
+      throw new ToolValidationError("INVALID_CANDIDATE", "Unknown or uncited candidateKey", [
+        { path: "candidateKey", message: "Choose an exposed candidateKey and include it in evidence" }
+      ]);
+    const assessment = assessCandidate(this.original.track, candidate, this.aliases, this.accountStore);
+    if (conclusion.evidence.some((ref) => this.ambiguousAliasEvidence.has(ref)))
+      assessment.blockers.push("ambiguous_alias_reference");
+    conclusion.assessment = assessment;
+    if (assessment.blockers.length)
+      return {
+        conclusion: {
+          outcome: "uncertain",
+          reason: `Server could not validate recording identity: ${assessment.blockers.join(", ")}. Original selection preserved.`,
+          evidence: conclusion.evidence,
+          assessment
+        }
+      };
     const selected = { ...candidate };
     // Never trust an old addableId from another account/storefront. Verify foreign IDs by ISRC now.
     if (candidate.storefront === this.accountStore) selected.addableId = candidate.id;
@@ -196,22 +301,28 @@ export class TrackTools {
           (c) =>
             c.isrc === candidate.isrc &&
             !versionConflict(candidate.name, c.name) &&
-            !versionConflict(this.original.track.originalName, c.name)
+            assessCandidate(this.original.track, c, this.aliases, this.accountStore).blockers.length === 0
         );
         selected.addableId = mapped?.id;
       } else selected.addableId = undefined;
-      if (!selected.addableId)
+      if (!selected.addableId) {
+        assessment.accountAvailability = "unverified";
+        assessment.blockers.push("account_store_unverified");
         return {
           conclusion: {
             outcome: "uncertain",
             reason: "Account-store availability could not be verified",
-            evidence: conclusion.evidence
+            evidence: conclusion.evidence,
+            assessment
           }
         };
+      }
+      assessment.accountAvailability = "verified";
     }
     this.signal.throwIfAborted();
     return { conclusion, selected };
   }
+
   applied(selected: AppleCandidate): AppleMatchResult {
     const candidates = [...(this.original.candidates ?? [])];
     const index = candidates.findIndex((c) => c.id === selected.id && c.storefront === selected.storefront);

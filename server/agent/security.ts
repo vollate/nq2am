@@ -2,7 +2,7 @@ import { isIP } from "node:net";
 import type { RequestHandler } from "express";
 
 export function isLoopback(host: string): boolean {
-  const h = host.toLowerCase().replace(/^\[|\]$/g, "");
+  const h = host.toLowerCase().replace(/^\[|]$/g, "");
   return (
     h === "localhost" ||
     h === "::1" ||

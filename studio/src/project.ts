@@ -293,8 +293,14 @@ export function projectTrack(source: TrackSource): { traceId: string; spans: Cre
         close(tool, e);
         tool.output = data.result;
         tool.metadata = { ...tool.metadata, resultRecorded: true, recordedDurationMs: count(data.durationMs) ?? null };
-        evidence[data.tool_call_id] = { spanId: tool.spanId };
-        recordCandidates(data.result, tool);
+        if (data.error) {
+          const error = object(data.error);
+          tool.error = { message: error.message ?? "Tool call rejected", category: error.code ?? "validation" };
+          tool.metadata = { ...tool.metadata, validationError: data.error };
+        } else {
+          evidence[data.tool_call_id] = { spanId: tool.spanId };
+          recordCandidates(data.result, tool);
+        }
         activeTool = undefined;
         break;
       }

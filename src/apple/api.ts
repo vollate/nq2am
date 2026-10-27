@@ -26,10 +26,18 @@ export type AppleSong = {
   };
 };
 
+export type AppleSearchPage = {
+  songs: AppleSong[];
+  total: number | null;
+  hasMore: boolean | null;
+  nextOffset: number | null;
+};
 type SearchResponse = {
   results?: {
     songs?: {
       data: AppleSong[];
+      next?: string;
+      meta?: { total?: number };
     };
   };
 };
@@ -71,6 +79,14 @@ export type AppleApiSessionOptions = {
 
 export type AppleApiSession = {
   search(term: string, storefront: string, signal?: AbortSignal): Promise<AppleSong[]>;
+  /** Optional for legacy adapters; the production session provides upstream pagination. */
+  searchPage?(
+    term: string,
+    storefront: string,
+    offset: number,
+    limit: number,
+    signal?: AbortSignal
+  ): Promise<AppleSearchPage>;
   songsByIsrc(isrc: string, storefront: string, signal?: AbortSignal): Promise<AppleSong[]>;
   getStorefront(): Promise<string>;
   createPlaylist(name: string, description: string, trackIds: string[]): Promise<string>;
@@ -372,6 +388,54 @@ export class PlaywrightAppleApiSession implements AppleApiSession {
       signal
     );
     return result.results?.songs?.data ?? [];
+  }
+
+  async searchPage(
+    term: string,
+    storefront: string,
+    offset: number,
+    limit: number,
+    signal?: AbortSignal
+  ): Promise<AppleSearchPage> {
+    if (
+      !/^[a-z]{2}$/.test(storefront) ||
+      !Number.isInteger(offset) ||
+      offset < 0 ||
+      offset > 100000 ||
+      !Number.isInteger(limit) ||
+      limit < 1 ||
+      limit > 10
+    )
+      throw new Error("Invalid Apple search page bounds");
+    const params = new URLSearchParams({ types: "songs", term, limit: String(limit), offset: String(offset) });
+    const path = `/v1/catalog/${storefront}/search`;
+    const result = await this.requestJson<SearchResponse>("search", `${path}?${params}`, undefined, signal);
+    const page = result.results?.songs;
+    const songs = page?.data ?? [];
+    if (!Array.isArray(songs) || songs.length > limit) throw new Error("Invalid Apple search page");
+    let nextOffset: number | null = null;
+    if (page?.next) {
+      // Parse only the offset, never fetch a catalog-supplied URL or arbitrary host.
+      const next = new URL(page.next, "https://amp-api.music.apple.com");
+      const raw = next.searchParams.get("offset");
+      const value = raw !== null && /^\d+$/.test(raw) ? Number(raw) : NaN;
+      if (
+        !["https://amp-api.music.apple.com", "https://api.music.apple.com"].includes(next.origin) ||
+        next.pathname !== path ||
+        next.username ||
+        next.password ||
+        !Number.isSafeInteger(value) ||
+        value <= offset ||
+        value > 100000
+      )
+        throw new Error("Invalid Apple search pagination");
+      nextOffset = value;
+    }
+    const reportedTotal = page?.meta?.total;
+    const total =
+      Number.isSafeInteger(reportedTotal) && reportedTotal! >= offset + songs.length ? reportedTotal! : null;
+    const hasMore = nextOffset !== null ? true : total !== null && total > offset + songs.length ? null : false;
+    return { songs, total, hasMore, nextOffset };
   }
 
   async songsByIsrc(isrc: string, storefront: string, signal?: AbortSignal): Promise<AppleSong[]> {

@@ -141,7 +141,7 @@ export class LogImporter {
           }
           const [traceText, resultText] = await Promise.all([readLocalFile(traceFile), readLocalFile(resultFile)]);
           const fingerprint = createHash("sha256")
-            .update("nq2am-studio-projection-v4\0")
+            .update("nq2am-studio-projection-v5\0")
             .update(manifest.fingerprint)
             .update("\0")
             .update(traceText)

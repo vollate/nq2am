@@ -1,6 +1,6 @@
 import { mkdir, open, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { getDataDir } from "../fetchers/auth.js";
+import { getDataDir } from "../dataDir.js";
 import {
   type ArtistAliasCatalogFile,
   type ArtistAliasCatalogSource,

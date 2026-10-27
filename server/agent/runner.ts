@@ -1,9 +1,10 @@
 import type { AgentAttempt, AgentSettings, AgentUsage } from "../../src/agent/types.js";
-import type { AppleApiSession } from "../../src/apple/api.js";
 import type { ArtistAliasSnapshot } from "../../src/apple/artistAliasIndex.js";
+import type { AppleApiSession } from "../../src/index.js";
 import type { AppleMatchResult, MatchPreferences } from "../../src/types.js";
-import { AgentError, ChatClient, emptyUsage, type Message, type Transport } from "./llm.js";
-import { AGENT_TOOLS, SYSTEM_PROMPT } from "./protocol.js";
+import { AGENT_LIMITS, budgetStatus } from "./budget.js";
+import { AgentError, ChatClient, emptyUsage, type Message, type ToolCall, type Transport } from "./llm.js";
+import { AGENT_TOOLS, SYSTEM_PROMPT, ToolValidationError } from "./protocol.js";
 import { AgentIOError, type AgentTrace, redact } from "./storage.js";
 import { type QueryCache, TrackTools } from "./tools.js";
 
@@ -33,12 +34,29 @@ export type TrackExecution = {
 export type TrackExecutionResult = { result: AppleMatchResult; usage: AgentUsage; fatal: boolean };
 export async function runAgentTrack(input: TrackExecution): Promise<TrackExecutionResult> {
   const now = input.now ?? Date.now;
-  const signal = AbortSignal.any([input.signal, AbortSignal.timeout(input.timeoutMs ?? 180000)]);
+  const timeoutMs = Math.min(input.timeoutMs ?? AGENT_LIMITS.trackMs, AGENT_LIMITS.trackMs);
+  const deadline = now() + timeoutMs;
+  const signal = AbortSignal.any([input.signal, AbortSignal.timeout(timeoutMs)]);
   const client = new ChatClient(input.settings, input.transport, now);
   const attempt: AgentAttempt = { runId: input.runId, model: input.settings.model, status: "running" };
   let result = input.original;
   let fatal = false;
   try {
+    // Reject oversized raw context before expensive metadata parsing; never truncate it to keep running.
+    const t = input.original.track;
+    const sourceContext = {
+      track: {
+        name: t.originalName,
+        artists: t.artists,
+        album: t.albumName,
+        albumArtist: t.albumArtist,
+        durationMs: t.durationMs
+      },
+      preferences: input.prefs,
+      accountStorefront: input.accountStore
+    };
+    if (Buffer.byteLength(JSON.stringify(sourceContext)) > AGENT_LIMITS.contextBytes)
+      throw new AgentError("Model context exceeds 128 KiB");
     const tools = new TrackTools(
       input.original,
       input.session,
@@ -49,30 +67,40 @@ export async function runAgentTrack(input: TrackExecution): Promise<TrackExecuti
       signal,
       input.trace
     );
-    const t = input.original.track;
+    let corrections = 0;
+    const runtime = () => budgetStatus(client.requests, tools.queries, deadline, now(), corrections);
     const messages: Message[] = [
       { role: "system", content: SYSTEM_PROMPT },
       {
         role: "user",
         content: JSON.stringify({
-          track: {
-            name: t.originalName,
-            artists: t.artists,
-            album: t.albumName,
-            albumArtist: t.albumArtist,
-            durationMs: t.durationMs
-          },
-          preferences: input.prefs,
-          accountStorefront: input.accountStore,
+          ...sourceContext,
           candidates: tools.initialCandidates(),
           candidateCount: input.original.candidates?.length ?? 0,
-          evidenceReferenceFormat: "candidateKey or successful query tool_call id"
+          evidenceReferenceFormat: "Copy candidateKey or successful tool result evidenceRef verbatim",
+          limits: AGENT_LIMITS,
+          runtime: runtime()
         })
       }
     ];
     const callIds = new Set<string>();
+    const respond = async (call: ToolCall, output: object, started: number, error?: object) => {
+      signal.throwIfAborted();
+      const result = { ...output, ok: !error, ...(error ? { error } : { evidenceRef: call.id }), runtime: runtime() };
+      await input.trace({
+        event: "tool_result",
+        tool_call_id: call.id,
+        result,
+        ...(error ? { error } : {}),
+        durationMs: now() - started
+      });
+      signal.throwIfAborted();
+      messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify(result) });
+    };
     const execute = async () => {
       for (;;) {
+        // Capture admission before the request; its existing retries still consume the same hard budget.
+        const concludeOnly = runtime().finishRequired;
         const assistant = await client.request(messages, AGENT_TOOLS, signal, input.trace);
         signal.throwIfAborted();
         messages.push(assistant);
@@ -86,30 +114,53 @@ export async function runAgentTrack(input: TrackExecution): Promise<TrackExecuti
           const call = calls[0];
           const started = now();
           await input.trace({ event: "tool_request", call });
-          const completion = await tools.complete(call.function.arguments);
-          await input.trace({
-            event: "tool_result",
-            tool_call_id: call.id,
-            result: completion.conclusion,
-            durationMs: now() - started
-          });
-          signal.throwIfAborted();
+          let completion: Awaited<ReturnType<TrackTools["complete"]>>;
+          try {
+            completion = await tools.complete(call.function.arguments);
+          } catch (error) {
+            // Do not recover IO, cancellation, security or provider failures as model formatting mistakes.
+            if (!(error instanceof ToolValidationError)) throw error;
+            signal.throwIfAborted();
+            const correctable =
+              corrections < AGENT_LIMITS.conclusionCorrections &&
+              client.requests < AGENT_LIMITS.llmRequests &&
+              now() < deadline;
+            if (correctable) corrections++;
+            await respond(call, {}, started, {
+              code: error.code,
+              message: error.message,
+              issues: error.issues,
+              ...tools.allowedEvidence(),
+              correctionOffered: correctable
+            });
+            if (!correctable) throw error;
+            continue;
+          }
+          await respond(call, completion.conclusion, started);
           return completion;
         }
         for (const call of calls) {
           signal.throwIfAborted();
           const started = now();
           await input.trace({ event: "tool_request", call });
+          if (
+            concludeOnly ||
+            client.requests > AGENT_LIMITS.llmRequests - 2 ||
+            tools.queries >= AGENT_LIMITS.explorationQueries ||
+            now() >= deadline - 30000
+          ) {
+            await respond(call, {}, started, {
+              code: "FINISH_REQUIRED",
+              message:
+                "Exploration is closed. Submit complete_match alone. no_match is valid when search evidence supports it; budget exhaustion alone means uncertain."
+            });
+            continue;
+          }
           const output = await tools.execute(call.function.name, call.function.arguments, call.id);
-          await input.trace({
-            event: "tool_result",
-            tool_call_id: call.id,
-            result: output,
-            durationMs: now() - started
-          });
-          signal.throwIfAborted();
-          messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify(output) });
+          await respond(call, output as object, started);
         }
+        if (corrections > 0)
+          throw new AgentError("Conclusion correction must submit complete_match without further queries");
       }
     };
     const { conclusion, selected } = await abortable(execute(), signal);
@@ -118,6 +169,8 @@ export async function runAgentTrack(input: TrackExecution): Promise<TrackExecuti
     attempt.outcome = conclusion.outcome;
     attempt.reason = redact(conclusion.reason, [input.settings.apiKey ?? ""]) as string;
     attempt.evidence = redact(conclusion.evidence, [input.settings.apiKey ?? ""]) as string[];
+    if (conclusion.assessment)
+      attempt.assessment = redact(conclusion.assessment, [input.settings.apiKey ?? ""]) as typeof conclusion.assessment;
     if (selected && conclusion.outcome === "matched") result = tools.applied(selected);
   } catch (error) {
     if (error instanceof AgentIOError) throw error;
@@ -126,7 +179,7 @@ export async function runAgentTrack(input: TrackExecution): Promise<TrackExecuti
       ? input.signal.aborted
         ? "Agent cancelled"
         : "Track time limit exceeded"
-      : error instanceof AgentError
+      : error instanceof AgentError || error instanceof ToolValidationError
         ? error.message
         : "Invalid Agent response or tool arguments";
     fatal = error instanceof AgentError && error.fatal;

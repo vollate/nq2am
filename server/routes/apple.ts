@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { Router, type Router as RouterType } from "express";
-import { createAppleMusicPlaylistFromReport } from "../../src/apple/matcher.js";
+import { createAppleMusicPlaylistFromReport } from "../../src/index.js";
 import { getPreferences } from "../preferences.js";
 import { getMatchReport, getPlaylist, setApplePlaylistId, setMatchReport, setTaskStatus } from "../state.js";
 import { acquireTask, releaseTask, taskLock } from "../taskLocks.js";
