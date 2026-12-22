@@ -57,7 +57,14 @@ export async function interactiveLogin(provider: MusicProvider): Promise<Cookie[
   process.stderr.write(`\nOpening browser for ${provider} login...\n`);
   process.stderr.write("Please log in within 5 minutes. The browser will close automatically after login.\n\n");
 
-  const browser = await chromium.launch({ headless: false });
+  const browser = await chromium.launch({
+    headless: false,
+    executablePath: process.env.NQ2AM_CHROME_PATH || undefined,
+    args:
+      process.platform === "linux" && process.env.WAYLAND_DISPLAY && !process.env.DISPLAY
+        ? ["--ozone-platform=wayland"]
+        : []
+  });
   const context = await browser.newContext();
   const page = await context.newPage();
 

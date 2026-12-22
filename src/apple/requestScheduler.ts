@@ -37,9 +37,14 @@ export class RequestStartScheduler {
 
     await previous;
     try {
-      const delayMs = Math.max(0, this.nextStartAt - this.now());
-      if (delayMs > 0) {
+      // A previous in-flight request can receive 429 while this turn is
+      // waiting. Its Retry-After must not be overwritten by the queued start.
+      for (;;) {
+        const target = this.nextStartAt;
+        const delayMs = target - this.now();
+        if (delayMs <= 0) break;
         await this.sleep(delayMs);
+        if (this.nextStartAt <= target) break;
       }
       this.nextStartAt = this.now() + Math.max(0, this.minIntervalMs) + this.nextRandomPauseMs();
     } finally {

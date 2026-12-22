@@ -28,19 +28,23 @@ import {
   chooseByCoverSimilarity,
   createArtworkComparator
 } from "./artwork.js";
+import { accountSongUrl, compatibleCatalogMapping } from "./catalogMapping.js";
 import { mapWithConcurrency } from "./concurrency.js";
 import { type CoverSimilarityChooser, resolveRecordingDecision } from "./recordingResolution.js";
 import { describeAppleRequestFailure } from "./requestFailure.js";
 import {
   type AppleQueryPlanItem,
   appleQueryCacheKey,
+  hasKnownJapaneseCredit,
   queryPlanForTrack,
   type RetrievedAppleSong,
+  trackScript,
   unionAppleSearchCandidates
 } from "./retrieval.js";
-import { scoreAppleRecordingEvidence, scoreAppleSong } from "./scoring.js";
+import { scoreAppleSong } from "./scoring.js";
 
 const MAX_RETRIEVED_CANDIDATES = 60;
+const UNVERIFIED_MAPPING = "unverified account mapping";
 
 export type AppleMatchLogEvent = {
   event: "request" | "stage" | "job_complete";
@@ -67,7 +71,7 @@ export type AppleMatchExecutionOptions = {
 type QueryCache = Map<string, Promise<AppleSong[]>>;
 
 type RetrievalResult = {
-  candidates: RetrievedAppleSong[];
+  candidates: AppleCandidate[];
   diagnostics: AppleRetrievalDiagnostics;
   requiredFailure?: unknown;
 };
@@ -75,7 +79,7 @@ type RetrievalResult = {
 function requestFailedResult(
   track: NormalizedTrack,
   error: unknown,
-  operation: "session" | "search",
+  operation: "session" | "search" | "isrc",
   retrieval?: AppleRetrievalDiagnostics
 ): AppleMatchResult {
   const { reason, requestFailure } = describeAppleRequestFailure(error, { operation });
@@ -129,19 +133,13 @@ export function detectStorefrontForTrack(
   track: NormalizedTrack,
   mode: MatchPreferences["cjkDetection"]
 ): string | undefined {
-  const text = `${track.originalName} ${track.artists.join(" ")} ${track.albumName ?? ""}`;
-  const hasKana = /[぀-ゟ゠-ヿ]/u.test(text);
-  const hasHangul = /[가-힯ᄀ-ᇿ]/u.test(text);
-  const hasHan = /[一-鿿㐀-䶿]/u.test(text);
-  if (hasHangul) return "kr";
-  if (hasKana) return "jp";
-  if (hasHan) {
-    if (mode === "source") {
-      return track.source.provider === "qq" || track.source.provider === "netease" ? "cn" : "jp";
-    }
-    return "jp";
-  }
-  return undefined;
+  const script = trackScript(track);
+  if (script === "hangul") return "kr";
+  if (script === "kana") return "jp";
+  if (script !== "han") return undefined;
+  if (mode === "text" || track.source.provider === "apple") return "jp";
+  if (track.source.provider === "netease" && hasKnownJapaneseCredit(track)) return "jp";
+  return "cn";
 }
 
 function buildArtworkUrl(song: AppleSong): string | undefined {
@@ -160,6 +158,8 @@ function toCandidate(track: NormalizedTrack, retrieved: RetrievedAppleSong, pref
     url: song.attributes.url,
     artworkUrl: buildArtworkUrl(song),
     durationMs: song.attributes.durationInMillis,
+    discNumber: song.attributes.discNumber,
+    trackNumber: song.attributes.trackNumber,
     releaseDate: song.attributes.releaseDate,
     contentRating: song.attributes.contentRating,
     score: breakdown.total,
@@ -180,6 +180,8 @@ function candidateToSong(candidate: AppleCandidate): AppleSong {
       artistName: candidate.artistName,
       albumName: candidate.albumName ?? "",
       durationInMillis: candidate.durationMs,
+      discNumber: candidate.discNumber,
+      trackNumber: candidate.trackNumber,
       releaseDate: candidate.releaseDate,
       isrc: candidate.isrc,
       url: candidate.url,
@@ -266,16 +268,8 @@ function matchSingleTrackWithLoadedAliases(
   return resolveRecordingDecision(track, candidates, prefs, storefront, chooseCover, retrieval);
 }
 
-function hasDeterministicRecording(
-  track: NormalizedTrack,
-  values: Iterable<RetrievedAppleSong>,
-  prefs: MatchPreferences
-): boolean {
-  for (const item of values) {
-    const evidence = scoreAppleRecordingEvidence(track, item.song, prefs);
-    if (evidence.deterministicIdentity && evidence.automaticEligible) return true;
-  }
-  return false;
+function isDeterministic(candidate: AppleCandidate): boolean {
+  return Boolean(candidate.evidence?.deterministicIdentity && candidate.evidence.automaticEligible);
 }
 
 async function runQuery(
@@ -303,6 +297,7 @@ async function retrieveTrackCandidates(
 ): Promise<RetrievalResult> {
   const plan = queryPlanForTrack(track, accountStorefront, prefs, detectStorefrontForTrack);
   const union = new Map<string, RetrievedAppleSong>();
+  const candidates: AppleCandidate[] = [];
   let ordinal = 0;
   let successfulResponses = 0;
   let earlyStopped = false;
@@ -310,13 +305,13 @@ async function retrieveTrackCandidates(
   const queries: AppleRetrievalDiagnostics["queries"] = [];
 
   for (const query of plan) {
-    if (query.fallback && hasDeterministicRecording(track, union.values(), prefs)) break;
+    let added: RetrievedAppleSong[];
     const startedAt = performance.now();
     try {
       const { songs, fromCache } = await runQuery(query, session, cache);
       successfulResponses += 1;
       if (fromCache) cacheHits += 1;
-      unionAppleSearchCandidates(union, songs, query, () => ordinal++);
+      added = unionAppleSearchCandidates(union, songs, query, () => ordinal++);
       queries.push({
         queryId: query.id,
         variant: query.variant,
@@ -335,10 +330,6 @@ async function retrieveTrackCandidates(
         durationMs: durationSince(startedAt),
         outcome: "success"
       });
-      if (hasDeterministicRecording(track, union.values(), prefs)) {
-        earlyStopped = true;
-        break;
-      }
     } catch (error) {
       queries.push({
         queryId: query.id,
@@ -373,12 +364,23 @@ async function retrieveTrackCandidates(
         };
       }
       // Optional failures are isolated; later passes may still complete.
+      continue;
+    }
+
+    // Score each storefront/id once. Later hits append to the same provenance array.
+    const fresh = added.map((item) => toCandidate(track, item, prefs));
+    candidates.push(...fresh);
+    if (fresh.some(isDeterministic)) {
+      earlyStopped = true;
+      break;
     }
   }
 
-  const candidates = [...union.values()]
-    .sort((left, right) => left.firstSeen - right.firstSeen)
-    .slice(0, MAX_RETRIEVED_CANDIDATES);
+  if (candidates.length > MAX_RETRIEVED_CANDIDATES) {
+    // Four full pages of noise must not evict the hit that stopped a later pass.
+    candidates.sort((a, b) => Number(isDeterministic(b)) - Number(isDeterministic(a)) || b.score - a.score);
+    candidates.length = MAX_RETRIEVED_CANDIDATES;
+  }
   return {
     candidates,
     diagnostics: {
@@ -396,23 +398,31 @@ async function resolveCandidateId(
   candidate: AppleCandidate,
   accountStore: string,
   session: AppleApiSession
-): Promise<string> {
-  if (candidate.addableId) return candidate.addableId;
-  if (!candidate.storefront || candidate.storefront === accountStore) {
-    candidate.addableId = candidate.id;
-    return candidate.id;
-  }
-  if (!candidate.isrc) return candidate.id;
-  try {
+): Promise<{ id: string } | { issue: "empty" | "unverified" }> {
+  if (candidate.addableId && candidate.addableStorefront === accountStore) return { id: candidate.addableId };
+  delete candidate.addableId;
+  delete candidate.addableStorefront;
+  let id = candidate.id;
+  if (candidate.storefront && candidate.storefront !== accountStore) {
+    if (!candidate.isrc?.trim()) return { issue: "unverified" };
     const matches = await session.songsByIsrc(candidate.isrc, accountStore);
-    if (matches.length > 0) {
-      candidate.addableId = matches[0].id;
-      return candidate.addableId;
-    }
-  } catch {
-    // Cross-store bridging is best-effort and not a retrieval failure.
+    if (matches.length === 0) return { issue: "empty" };
+    const compatible = matches.filter((song) =>
+      compatibleCatalogMapping(candidate, {
+        id: song.id,
+        name: song.attributes.name,
+        artistName: song.attributes.artistName,
+        durationMs: song.attributes.durationInMillis,
+        isrc: song.attributes.isrc
+      })
+    );
+    const local = compatible.find((song) => song.id === candidate.id) ?? compatible[0];
+    if (!local) return { issue: "unverified" };
+    id = local.id;
   }
-  return candidate.id;
+  candidate.addableId = id;
+  candidate.addableStorefront = accountStore;
+  return { id };
 }
 
 async function processTrack(
@@ -453,11 +463,10 @@ async function processTrack(
     };
   }
 
-  const candidates = retrieval.candidates.map((item) => toCandidate(track, item, prefs));
   const evaluationStartedAt = performance.now();
   const result = await resolveRecordingDecision(
     track,
-    candidates,
+    retrieval.candidates,
     prefs,
     accountStore,
     async (sourceTrack, plausibleCandidates) => {
@@ -492,9 +501,31 @@ async function processTrack(
     if (selected) {
       if (selected.storefront === accountStore) {
         selected.addableId = selected.id;
+        selected.addableStorefront = accountStore;
       } else {
         const isrcStartedAt = performance.now();
-        result.appleMusicId = await resolveCandidateId(selected, accountStore, session);
+        let resolution: Awaited<ReturnType<typeof resolveCandidateId>>;
+        try {
+          resolution = await resolveCandidateId(selected, accountStore, session);
+        } catch (error) {
+          return { ...requestFailedResult(track, error, "isrc", retrieval.diagnostics), candidates: result.candidates };
+        }
+        if ("id" in resolution) result.appleMusicId = resolution.id;
+        else {
+          if (resolution.issue === "empty" && selected.isrc) {
+            result.status = "not_found";
+            result.reason = `Found the recording in ${selected.storefront}, but no entry for its ISRC in ${accountStore}.`;
+            result.unavailableRecording = { isrc: selected.isrc, storefront: accountStore };
+          } else {
+            result.status = "ambiguous";
+            if (result.decision) result.decision.rejectionCause = UNVERIFIED_MAPPING;
+            result.reason = `Could not verify the ${selected.storefront} recording in ${accountStore}.`;
+          }
+          delete result.selectionSource;
+          delete result.selectedId;
+          delete result.appleMusicUrl;
+          delete result.appleMusicId;
+        }
         logger({
           event: "stage",
           jobId,
@@ -504,6 +535,7 @@ async function processTrack(
           outcome: selected.addableId ? "success" : "error"
         });
       }
+      if (selected.addableId) result.appleMusicUrl = accountSongUrl(selected);
     }
   }
   return result;
@@ -579,8 +611,14 @@ export async function matchAppleMusic(
     if (!accountStore) {
       try {
         accountStore = await session.getStorefront();
-      } catch {
-        accountStore = "us";
+      } catch (error) {
+        return {
+          provider: playlist.provider,
+          playlistId: playlist.id,
+          playlistName: playlist.name,
+          scoringVersion: prefs.scoringVersion,
+          results: playlist.tracks.map((track) => requestFailedResult(track, error, "session"))
+        };
       }
     }
 
@@ -689,6 +727,8 @@ function shouldRefreshExistingCandidates(
     result.selectionSource === "manual" ||
     result.selectionSource === "agent" ||
     result.agentAttempt ||
+    result.unavailableRecording ||
+    result.decision?.rejectionCause === UNVERIFIED_MAPPING ||
     !result.candidates?.length
   )
     return false;
@@ -705,6 +745,7 @@ function mergePreservedCandidateFields(refreshed: AppleMatchResult, previous: Ap
       ? {
           ...candidate,
           addableId: old.addableId,
+          addableStorefront: old.addableStorefront,
           artworkUrl: old.artworkUrl ?? candidate.artworkUrl,
           storefront: old.storefront ?? candidate.storefront,
           provenance: old.provenance ?? candidate.provenance
@@ -717,8 +758,9 @@ function mergePreservedCandidateFields(refreshed: AppleMatchResult, previous: Ap
   return {
     ...refreshed,
     candidates,
-    appleMusicId: selected?.addableId ?? refreshed.appleMusicId,
-    appleMusicUrl: selected?.url ?? refreshed.appleMusicUrl
+    // Offline re-ranking cannot confirm that a native ID is addable.
+    appleMusicId: selected?.addableStorefront ? selected.addableId : undefined,
+    appleMusicUrl: selected ? accountSongUrl(selected) : refreshed.appleMusicUrl
   };
 }
 
@@ -782,11 +824,21 @@ export async function resolveAppleMusicTrackIds(
 ): Promise<string[]> {
   const matched = report.results.filter((result) => result.status === "matched");
   const resolved = await mapWithConcurrency(matched, concurrency, async (result) => {
-    const selected = result.candidates?.find((candidate) => candidate.id === result.selectedId);
-    if (!selected) return result.appleMusicId;
-    const id = await resolveCandidateId(selected, accountStore, session);
-    result.appleMusicId = id;
-    return id;
+    // Localized pages can expose the same ID twice. Preserve the verified
+    // selection, not the first (often foreign) display variant of that ID.
+    const selected =
+      result.candidates?.find(
+        (c) =>
+          c.id === result.selectedId &&
+          c.addableStorefront === accountStore &&
+          !!c.addableId &&
+          c.addableId === result.appleMusicId
+      ) ?? result.candidates?.find((candidate) => candidate.id === result.selectedId);
+    if (!selected) return result.selectedId ? undefined : result.appleMusicId;
+    const resolution = await resolveCandidateId(selected, accountStore, session);
+    result.appleMusicId = "id" in resolution ? resolution.id : undefined;
+    result.appleMusicUrl = accountSongUrl(selected);
+    return result.appleMusicId;
   });
   return resolved.filter((id): id is string => Boolean(id));
 }
@@ -806,7 +858,7 @@ export async function createAppleMusicPlaylistFromReport(
   const session = await sessionFactory(apiSessionOptions(prefs));
   try {
     let accountStore = prefs.storefront.trim();
-    if (!accountStore) accountStore = await session.getStorefront().catch(() => "us");
+    if (!accountStore) accountStore = await session.getStorefront();
     const trackIds = await resolveAppleMusicTrackIds(
       report,
       accountStore,

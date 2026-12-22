@@ -1,11 +1,14 @@
 import type { AppleCandidateEvidence, AppleScoreBreakdown, MatchPreferences, NormalizedTrack } from "../types.js";
 import type { AppleSong } from "./api.js";
 import {
+  aliasKey,
+  areApprovedArtistAliases,
   compareArtistCredits,
   normalizeRecordingText,
   parseRecordingMetadata,
   recordingTextSimilarity,
-  roundEvidence
+  roundEvidence,
+  splitArtistCredits
 } from "./recordingMetadata.js";
 import { stripAlbumAnnotations, titleTextSimilarity } from "./titleNormalization.js";
 import {
@@ -52,6 +55,16 @@ export function textSimilarity(left: string | undefined, right: string | undefin
 export function albumSimilarity(sourceAlbum: string | undefined, candidateAlbum: string | undefined): number {
   if (!sourceAlbum || !candidateAlbum) return 0;
   return recordingTextSimilarity(albumComparableText(sourceAlbum), albumComparableText(candidateAlbum));
+}
+
+/** A continuous mix can use the same title and nearly the same timings as a
+ * standalone track. Don't infer that the unmixed recording is the requested edit. */
+export function unconfirmedMix(sourceAlbum?: string, candidateAlbum?: string): boolean {
+  const mix = /\b(?:non[ -]?stop|continuous|dj)\s*mix\b|ノンストップ(?:ミックス|mix)/iu;
+  return (
+    (mix.test(sourceAlbum ?? "") || mix.test(candidateAlbum ?? "")) &&
+    albumSimilarity(sourceAlbum, candidateAlbum) !== 1
+  );
 }
 
 export function durationSimilarity(sourceMs: number | undefined, candidateMs: number | undefined): number {
@@ -156,7 +169,12 @@ export function scoreAppleRecordingEvidence(
   const parsedSource = parseRecordingMetadata(track.originalName);
   const parsedCandidate = parseRecordingMetadata(song.attributes.name);
   const sourceArtists = [...track.artists, ...parsedSource.featuredArtists];
-  const candidateArtists = [song.attributes.artistName, ...parsedCandidate.featuredArtists];
+  // Only expand compact collaborations when they are not an exact band name.
+  const display = song.attributes.artistName;
+  const principal = track.artists.some((name) => aliasKey(name) === aliasKey(display))
+    ? display
+    : display.replace(/×|\s+vs\.?\s+/giu, ",");
+  const candidateArtists = [principal, ...parsedCandidate.featuredArtists];
   const artist = compareArtistCredits(sourceArtists, candidateArtists);
   const artistScore = roundEvidence(
     artist.primaryPair * 0.65 + artist.candidateCoverage * 0.25 + artist.sourceCoverage * 0.1
@@ -190,6 +208,23 @@ export function scoreAppleRecordingEvidence(
         version.score * weights.version)
   );
   const incompatibilities = [...version.incompatibilities];
+  if (prefs.preferOriginalVersion && unconfirmedMix(track.albumName, song.attributes.albumName))
+    incompatibilities.push("continuous mix release is unconfirmed");
+  // An explicitly requested vocalist is part of the recording, not just a
+  // search annotation. A solo release must not stop retrieval before the duet.
+  if (parsedSource.featuredArtists.length || (track.artists.length > 1 && parsedCandidate.featuredArtists.length)) {
+    const credited = [...candidateArtists, ...splitArtistCredits(candidateArtists)];
+    // NetEase can list the guest in artists rather than the title. A shared
+    // producer must not cause early stopping on a different featured singer.
+    const requested = [...sourceArtists, ...splitArtistCredits(sourceArtists)];
+    const includesCredit = (names: string[], guest: string) =>
+      names.some((name) => aliasKey(name) === aliasKey(guest) || areApprovedArtistAliases(guest, name));
+    if (
+      parsedSource.featuredArtists.some((guest) => !includesCredit(credited, guest)) ||
+      parsedCandidate.featuredArtists.some((guest) => !includesCredit(requested, guest))
+    )
+      incompatibilities.push("requested featured artist is unconfirmed");
+  }
   if (titleSimilarity < 0.42) incompatibilities.push("base title has insufficient similarity");
   const namedConflict =
     version.relation === "conflict" &&

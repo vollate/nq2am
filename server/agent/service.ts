@@ -9,7 +9,7 @@ import { getTask, persistTasks, type Task } from "../state.js";
 import { acquireTask, releaseTask, TaskBusyError, taskLock } from "../taskLocks.js";
 import { addUsage, emptyUsage, type Transport } from "./llm.js";
 import { PREFIX_BYTES, PREFIX_HASH, PROMPT_VERSION } from "./protocol.js";
-import { abortable, runAgentTrack } from "./runner.js";
+import { abortable, prepareAgentBatch, runAgentTrack } from "./runner.js";
 import { agentSettings } from "./settings.js";
 import { AgentIOError, AgentLog } from "./storage.js";
 
@@ -177,6 +177,8 @@ export class AgentService {
     try {
       const aliases = await (this.deps.aliases ?? (() => loadArtistAliasCatalogSnapshot(true)))();
       signal.throwIfAborted();
+      const batch = await abortable(prepareAgentBatch([...originals.values()], aliases, signal), signal);
+      signal.throwIfAborted();
       const sessionPromise = (this.deps.sessionFactory ?? createAppleApiSession)({
         signal,
         requestTimeoutMs: prefs.appleRequestTimeoutMs,
@@ -210,6 +212,7 @@ export class AgentService {
           prefs,
           session,
           aliases,
+          batch,
           accountStore,
           cache,
           signal,

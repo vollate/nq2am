@@ -122,6 +122,76 @@ test("batch only touches selected rows, applies successes durably, preserves non
   assert.equal(taskLock(key), undefined);
 });
 
+test("manual selection does not report a native ID or a legacy mapping as verified", async () => {
+  const { key, task } = await seed();
+  const row = task.matchReport?.results[0];
+  assert.ok(row?.candidates);
+  const candidate = row.candidates[0];
+  candidate.storefront = "jp";
+  candidate.addableId = "old";
+  row.unavailableRecording = { storefront: "tr", isrc: "JPABC1234567" };
+  state.setTrackSelection(key, 0, candidate.id);
+  assert.equal(row.selectedId, candidate.id);
+  assert.equal(row.appleMusicId, undefined);
+  assert.equal(row.unavailableRecording, undefined);
+  candidate.addableId = "verified";
+  candidate.addableStorefront = "tr";
+  state.setTrackSelection(key, 0, candidate.id);
+  assert.equal(row.appleMusicId, "verified");
+});
+
+test("a zero-model scoped miss is recorded in the report, trace and batch without losing paid usage", async () => {
+  const { key, task } = await seed();
+  assert.ok(task.matchReport);
+  const row = task.matchReport.results[0];
+  row.status = "not_found";
+  delete row.selectedId;
+  row.candidates = [];
+  row.retrieval = {
+    outcome: "success",
+    earlyStopped: false,
+    uniqueCandidateCount: 0,
+    queryBudget: 2,
+    cacheHits: 0,
+    queries: ["Song 0 Artist", "Song 0"].map((term, index) => ({
+      queryId: `q${index + 1}`,
+      variant: index ? "base_title" : "original_primary_artist",
+      term,
+      storefront: "us",
+      required: !index,
+      status: "success",
+      candidateCount: 0
+    }))
+  };
+  let modelCalls = 0;
+  const agent = service(
+    (async () => {
+      modelCalls++;
+      return reply();
+    }) as Transport,
+    {
+      sessionFactory: async () => ({
+        ...session,
+        searchPage: async () => ({ songs: [], hasMore: false, total: 0, nextOffset: null })
+      })
+    }
+  );
+  const run = await agent.start(key, [0, 1]);
+  await agent.wait(key);
+  assert.equal(modelCalls, 1);
+  assert.equal(run.noMatch, 1);
+  assert.equal(run.matched, 1);
+  assert.equal(run.failed, 0);
+  assert.deepEqual(run.usage, { inputTokens: 100, outputTokens: 10, cachedTokens: 0, requests: 1 });
+  const saved = JSON.parse(await readFile(join(run.logDir, "track-0/result.json"), "utf8"));
+  assert.deepEqual(saved.conclusion.absence, { scope: "catalog", storefronts: ["us"] });
+  assert.equal(saved.applied.status, "not_found");
+  assert.equal(saved.applied.agentAttempt.outcome, "no_match");
+  const trace = await readFile(join(run.logDir, "track-0/trace.jsonl"), "utf8");
+  assert.ok(trace.includes('"event":"retrieval_decision"'));
+  assert.ok(!trace.includes('"event":"request"'));
+});
+
 test("duplicate starts are idempotent; all mutation routes reject cross-operation conflicts atomically", async () => {
   const { key, playlist, task } = await seed();
   const other = await seed();

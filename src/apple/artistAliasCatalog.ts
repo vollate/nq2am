@@ -11,7 +11,7 @@ import {
 } from "./artistAliasIndex.js";
 import { type DownloadRateSample, nextDownloadRate } from "./downloadRate.js";
 import { aliasKey } from "./recordingMetadata.js";
-import { aliasDumpCacheDir, downloadResumableFile, pruneDumpCache } from "./resumableDownload.js";
+import { aliasDumpCacheDir, downloadDumpText, downloadResumableFile, pruneDumpCache } from "./resumableDownload.js";
 import { isXzBuffer, iterateTarStream, parseTar, xzChunks, xzChunksFromFile } from "./tarArchive.js";
 import { unzipToMap } from "./zipArchive.js";
 
@@ -647,7 +647,7 @@ async function downloadFamilyDump(
 }
 
 async function downloadMusicBrainzArtistDump(ctx?: ArtistAliasDownloadContext): Promise<Uint8Array> {
-  const index = await downloadText(MUSICBRAINZ_DUMP_INDEX, ctx?.signal);
+  const index = await downloadDumpText(MUSICBRAINZ_DUMP_INDEX, ctx?.signal);
   const dates = [...index.matchAll(/href="(\d{8}-\d{6})\/"/g)].map((match) => match[1]);
   const latest = dates.sort().at(-1);
   if (!latest) throw new Error("MusicBrainz JSON dump listing had no dated snapshots");
@@ -668,12 +668,6 @@ export function musicBrainzSnapshotDate(snapshotId: string): string | undefined 
   const match = /^(\d{4})(\d{2})(\d{2})-\d{6}$/u.exec(snapshotId);
   if (!match) return undefined;
   return `${match[1]}-${match[2]}-${match[3]}`;
-}
-
-async function downloadText(url: string, signal?: AbortSignal): Promise<string> {
-  const response = await fetch(url, { signal });
-  if (!response.ok) throw new Error(`Failed to download ${url} (${response.status})`);
-  return response.text();
 }
 
 function throwIfAborted(signal: AbortSignal): void {

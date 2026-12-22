@@ -1,13 +1,19 @@
 import type { AgentAliasResult, AgentCandidateView, AgentConclusion } from "../../src/agent/types.js";
 import type { AppleApiSession, AppleSearchPage, AppleSong } from "../../src/apple/api.js";
-import type { ArtistAliasSnapshot } from "../../src/apple/artistAliasIndex.js";
+import { type ArtistAliasSnapshot, runWithArtistAliasSnapshot } from "../../src/apple/artistAliasIndex.js";
+import { accountSongUrl, compatibleCatalogMapping } from "../../src/apple/catalogMapping.js";
 import { aliasKey, parseRecordingMetadata } from "../../src/apple/recordingMetadata.js";
+import { albumSimilarity, unconfirmedMix } from "../../src/apple/scoring.js";
 import { compareVersionRelation, REVIEWED_ARTIST_ALIASES } from "../../src/index.js";
 import type { AppleCandidate, AppleMatchResult, MatchPreferences } from "../../src/types.js";
-import { assessCandidate } from "./assessment.js";
+import { castMarker } from "./artistReview.js";
+import { assessCandidate, conflictingRecordingLabels, sameLocalizedEntry } from "./assessment.js";
+import { type AgentBatch, albumSearchLead } from "./batchReview.js";
 import { AGENT_LIMITS } from "./budget.js";
 import { AgentError } from "./llm.js";
+import { reviewLocalizedMapping } from "./localizedReview.js";
 import { parseToolArguments, ToolValidationError } from "./protocol.js";
+import { releaseSearchLead } from "./releaseReview.js";
 import type { AgentTrace } from "./storage.js";
 
 export function lookupAliases(names: string[], snapshot: ArtistAliasSnapshot): AgentAliasResult {
@@ -59,6 +65,8 @@ function fromSong(song: AppleSong, storefront: string): AppleCandidate {
     artistName: a.artistName,
     albumName: a.albumName,
     durationMs: a.durationInMillis,
+    discNumber: a.discNumber,
+    trackNumber: a.trackNumber,
     isrc: a.isrc,
     url: a.url,
     releaseDate: a.releaseDate,
@@ -74,6 +82,7 @@ export class TrackTools {
   private readonly evidence = new Set<string>();
   private readonly ambiguousAliasEvidence = new Set<string>();
   private readonly originalKeys: string[] = [];
+  private readonly assessments = new Map<string, ReturnType<typeof assessCandidate>>();
   queries = 0;
 
   constructor(
@@ -84,26 +93,186 @@ export class TrackTools {
     readonly accountStore: string,
     private readonly cache: QueryCache,
     private readonly signal: AbortSignal,
-    private readonly trace: AgentTrace
+    private readonly trace: AgentTrace,
+    private readonly batch?: AgentBatch
   ) {
     for (const candidate of original.candidates ?? [])
       this.originalKeys.push(this.register(structuredClone(candidate)));
   }
 
+  private candidateFor(key: string): AppleCandidate {
+    const candidate = this.candidates.get(key);
+    if (!candidate) throw new AgentError("Unknown internal candidate key");
+    return candidate;
+  }
+
   private register(candidate: AppleCandidate): string {
     const identity = `${candidate.storefront ?? "unknown"}:${candidate.id}`;
     const existing = this.known.get(identity);
-    if (existing) return existing;
+    if (existing) {
+      const old = this.candidateFor(existing);
+      if (
+        (
+          [
+            "name",
+            "artistName",
+            "albumName",
+            "durationMs",
+            "isrc",
+            "discNumber",
+            "trackNumber",
+            "releaseDate",
+            "url",
+            "contentRating"
+          ] as const
+        ).some((key) => old[key] !== candidate[key])
+      ) {
+        // The catalog can correct metadata between ordinary retrieval and Agent review.
+        // Never reuse a score, eligibility decision or mapping from the stale record.
+        this.candidates.set(existing, candidate);
+        this.assessments.delete(existing);
+      }
+      return existing;
+    }
     const key = `candidate-${this.candidates.size + 1}`;
     this.known.set(identity, key);
     this.candidates.set(key, candidate);
     return key;
   }
 
+  private check(key: string) {
+    let checked = this.assessments.get(key);
+    if (!checked) {
+      checked = assessCandidate(
+        this.original.track,
+        this.candidateFor(key),
+        this.aliases,
+        this.accountStore,
+        this.batch
+      );
+      this.assessments.set(key, checked);
+    }
+    return checked;
+  }
+
+  /** Evidence scoped to a sibling album is a search lead, never a selection. */
+  batchAlbumLead() {
+    return (
+      releaseSearchLead(this.original.track, this.aliases, this.batch?.index) ??
+      albumSearchLead(this.batch, this.original.track, this.accountStore)
+    );
+  }
+
+  // A sibling song may already have looked up this album in the account
+  // store. Re-expose the page via the normal budgeted tool, not by silently
+  // assigning candidate keys or using an earlier track's evidence.
+  cachedAlbumLead(): string | undefined {
+    const { albumName, durationMs } = this.original.track;
+    const term = albumName?.trim();
+    if (!term || term.length > 200 || !durationMs) return;
+    const page = this.cache.get(JSON.stringify(["search-page", this.accountStore, term, 0, 10]));
+    if (
+      page &&
+      !Array.isArray(page) &&
+      page.songs.some(
+        ({ attributes: a }) =>
+          a.durationInMillis &&
+          Math.abs(a.durationInMillis - durationMs) <= 500 &&
+          albumSimilarity(term, a.albumName) === 1
+      )
+    )
+      return term;
+  }
+
+  // Include unseen originals and every search result, without exposing extra
+  // evidence keys. A missing credit or unknown duration is NOT a hard rejection.
+  onlyIncompatible(): boolean {
+    for (const key of this.candidates.keys()) {
+      const check = this.check(key);
+      if (check.duration.status !== "mismatch" && check.version !== "conflict") return false;
+    }
+    return true;
+  }
+
+  // A title or credit that still needs the model must not be hidden by the
+  // deterministic path. Conversely, unrelated noise near the same duration
+  // should not stop the server from checking the second storefront.
+  hasLead(): boolean {
+    for (const key of this.candidates.keys()) {
+      const a = this.check(key);
+      if (
+        a.version !== "conflict" &&
+        a.duration.status !== "mismatch" &&
+        (a.title.normalizedEqual || a.artistIdentity.status !== "unknown" || a.duration.status === "unknown")
+      )
+        return true;
+    }
+    return false;
+  }
+
+  // Near-identical timing plus the title OR the release is a plausible lead,
+  // never proof of a vocalist. A reissue may have different album metadata.
+  private unresolvedCredit() {
+    for (const [key, candidate] of this.candidates) {
+      const a = this.check(key);
+      if (a.version === "conflict" || a.duration.status === "mismatch") continue;
+      const albumAgrees = albumSimilarity(this.original.track.albumName, candidate.albumName) === 1;
+      if (
+        (albumAgrees && a.duration.deltaMs !== null && a.duration.deltaMs <= 500) ||
+        (a.artistIdentity.status === "supported" &&
+          (a.title.normalizedEqual || albumAgrees || a.duration.deltaMs === 0)) ||
+        (a.title.normalizedEqual &&
+          (a.artistIdentity.status === "ambiguous" ||
+            albumAgrees ||
+            (a.duration.deltaMs !== null && a.duration.deltaMs <= 500)))
+      )
+        return a;
+    }
+    return undefined;
+  }
+
+  /** Reconfirm the ordinary matcher's empty account lookup, never a failed request.
+   * A plausible different ISRC must still be investigated by the model. */
+  async confirmUnavailable(): Promise<AgentConclusion | undefined> {
+    const missing = this.original.unavailableRecording;
+    if (
+      !missing ||
+      this.original.status !== "not_found" ||
+      missing.storefront !== this.accountStore ||
+      !/^[A-Z]{2}[A-Z0-9]{3}[0-9]{7}$/.test(missing.isrc) ||
+      !this.original.candidates?.some((c) => c.isrc === missing.isrc && c.storefront !== this.accountStore)
+    )
+      return;
+    for (const [key, candidate] of this.candidates) {
+      const a = this.check(key);
+      if (
+        (candidate.isrc !== missing.isrc || candidate.storefront === this.accountStore) &&
+        a.version !== "conflict" &&
+        a.duration.status !== "mismatch" &&
+        (a.title.normalizedEqual || a.artistIdentity.status === "supported")
+      )
+        return;
+    }
+    this.count(AGENT_LIMITS.explorationQueries);
+    const evidenceRef = "account-isrc";
+    await this.trace({ event: "mapping_request", ...missing, evidenceRef });
+    // A previous track's cached miss is not an independent second confirmation.
+    this.cache.delete(JSON.stringify(["isrc", this.accountStore, missing.isrc]));
+    const candidates = await this.query("isrc", missing.isrc, this.accountStore);
+    await this.trace({ event: "mapping_result", candidates, evidenceRef });
+    if (candidates.length) return;
+    return {
+      outcome: "no_match",
+      absence: { scope: "storefront_isrc", storefronts: [this.accountStore] },
+      evidence: [evidenceRef],
+      reason: `The recording was found in another storefront, but its ISRC returned no songs in ${this.accountStore.toUpperCase()}.`
+    };
+  }
+
   private view(key: string): AgentCandidateView {
     this.evidence.add(key);
-    const c = this.candidates.get(key)!;
-    const assessment = assessCandidate(this.original.track, c, this.aliases, this.accountStore);
+    const c = this.candidateFor(key);
+    const assessment = this.check(key);
     return {
       candidateKey: key,
       name: c.name,
@@ -117,6 +286,17 @@ export class TrackTools {
       // Full evidence/measurements are persisted with the validated conclusion.
       assessment: {
         titleNormalizedEqual: assessment.title.normalizedEqual,
+        ...(assessment.artistIdentity.releaseCredit ? { reviewedReleaseCredit: true } : {}),
+        ...(assessment.artistIdentity.catalogCredit
+          ? {
+              creditBasis: [
+                `${assessment.artistIdentity.catalogCredit.source}: verified release track credits`,
+                ...(assessment.versionBasis ? [assessment.versionBasis] : [])
+              ]
+            }
+          : assessment.artistIdentity.anchors
+            ? { creditBasis: assessment.artistIdentity.anchors }
+            : {}),
         artistIdentity: assessment.artistIdentity.status,
         version: assessment.version,
         duration: assessment.duration.status,
@@ -124,6 +304,134 @@ export class TrackTools {
         blockers: assessment.blockers
       }
     };
+  }
+
+  /** Proactively inspect actual disputes, once per track. The model gets compact
+   * status, not entire ambiguous groups. Identity checks use the untruncated
+   * frozen index, never model claims or a truncated tool result. */
+  async inspectCredits() {
+    if (!this.aliases.refreshedAt || !this.aliases.groupsByKey) return;
+    const track = this.original.track;
+    // Explain a verified track-level lead before spending the only proactive
+    // lookup on a higher-ranked but already blocked recording.
+    const visible = [...this.candidates].filter(([key]) => this.evidence.has(key));
+    const priority = (key: string) => {
+      const a = this.check(key);
+      return a.blockers.length ? 0 : a.artistIdentity.catalogCredit || a.artistIdentity.anchors ? 2 : 1;
+    };
+    for (const [key, c] of visible.sort(([a], [b]) => priority(b) - priority(a))) {
+      const a = this.check(key);
+      if (
+        a.version === "conflict" ||
+        a.duration.status !== "agrees" ||
+        !(
+          a.title.normalizedEqual ||
+          a.artistIdentity.catalogCredit ||
+          albumSimilarity(track.albumName, c.albumName) === 1
+        )
+      )
+        continue;
+      const { artistIdentity: identity } = a;
+      const guests = parseRecordingMetadata(c.name).featuredArtists;
+      if (
+        identity.status === "supported" &&
+        !identity.anchors &&
+        !identity.catalogCredit &&
+        !guests.length &&
+        !a.blockers.includes("featured_artist_unconfirmed")
+      )
+        continue;
+      const names = [
+        ...new Set(
+          [
+            ...track.artists,
+            ...guests,
+            c.artistName,
+            ...parseRecordingMetadata(track.originalName).featuredArtists
+          ].filter((n) => n.trim() && n.length <= 200)
+        )
+      ].slice(0, 5);
+      if (!names.length) return;
+      const call = {
+        id: "artist-check",
+        type: "function",
+        function: { name: "lookup_artist_aliases", arguments: JSON.stringify({ names }) }
+      };
+      await this.trace({ event: "tool_request", origin: "specialist", call });
+      const output = (await this.execute(call.function.name, call.function.arguments, call.id)) as AgentAliasResult;
+      await this.trace({
+        event: "tool_result",
+        origin: "specialist",
+        tool_call_id: call.id,
+        result: { ...output, ok: true, evidenceRef: call.id }
+      });
+      const statuses = output.results.map(({ name, status }) => [name, status]);
+      await this.trace({ event: "artist_review", candidateKey: key, statuses, identity });
+      const alternatives = output.results
+        .filter((r) => r.status === "found")
+        .flatMap(
+          (r) =>
+            r.groups[0]?.aliases
+              .filter((n) => n !== r.name && n.length <= 40 && this.aliases.groupByKey.has(n))
+              .slice(0, 2)
+              .map((n) => [r.name, n]) ?? []
+        )
+        .slice(0, 3);
+      return {
+        candidateKey: key,
+        checkedNames: statuses,
+        ...(!this.ambiguousAliasEvidence.has(call.id) ? { evidenceRef: call.id } : {}),
+        ...(alternatives.length ? { aliases: alternatives } : {}),
+        ...(identity.catalogCredit ? { trackCredit: identity.catalogCredit } : {}),
+        ...(identity.anchors || identity.catalogCredit ? { links: identity.pairs.slice(0, 5) } : {})
+      };
+    }
+  }
+
+  // Keep pagination stable. Surface at most one later local recording without granting
+  // evidence for the rest of the scan or promoting a title-only similarity.
+  additionalCandidate(): AgentCandidateView | undefined {
+    for (const key of this.originalKeys.slice(0, 50)) {
+      const candidate = this.candidateFor(key);
+      const check = this.check(key);
+      const credited = !!check.artistIdentity.catalogCredit;
+      if (candidate.storefront !== this.accountStore && !(credited && candidate.isrc)) continue;
+      if (
+        check.blockers.length ||
+        !check.title.source ||
+        (!check.title.normalizedEqual && !credited) ||
+        check.duration.status !== "agrees"
+      )
+        continue;
+      return this.evidence.has(key) ? undefined : this.view(key);
+    }
+    return undefined;
+  }
+
+  /** Point the model at an already visible, independently credited local
+   * release. A localized title need not compare equal to its Japanese name. */
+  reviewedLocalRelease() {
+    let lead: { candidateKey: string; verified: string; credits: [string, string][] } | undefined;
+    for (const [key, candidate] of this.candidates) {
+      if (candidate.storefront !== this.accountStore || !this.evidence.has(key)) continue;
+      const assessment = this.check(key);
+      const credit = assessment.artistIdentity.releaseCredit;
+      if (
+        !credit ||
+        assessment.blockers.length ||
+        assessment.version !== "agree" ||
+        assessment.duration.status !== "agrees"
+      )
+        continue;
+      if (lead) return;
+      lead = {
+        candidateKey: key,
+        verified:
+          "Account store: verified localized title and artist credits from the release tracklist and Apple metadata. Applies only to this release.",
+        credits: credit.pairs
+      };
+    }
+    return lead;
   }
 
   initialCandidates(): AgentCandidateView[] {
@@ -219,6 +527,8 @@ export class TrackTools {
   }
 
   async execute(name: string, text: string, callId: string): Promise<unknown> {
+    // A provider id is an evidence reference, not a way to disclose an unseen candidate.
+    if (/^candidate-\d+$/.test(callId)) throw new AgentError("Tool call id conflicts with candidate namespace");
     const args = parseToolArguments(name, text);
     if (name === "complete_match") throw new AgentError("Conclusion must be validated separately");
     this.count(AGENT_LIMITS.explorationQueries);
@@ -251,7 +561,9 @@ export class TrackTools {
     return output;
   }
 
-  async complete(text: string): Promise<{ conclusion: AgentConclusion; selected?: AppleCandidate }> {
+  async complete(
+    text: string
+  ): Promise<{ conclusion: AgentConclusion; selected?: AppleCandidate; account?: AppleCandidate }> {
     const conclusion = parseToolArguments("complete_match", text) as AgentConclusion;
     this.signal.throwIfAborted();
     if (conclusion.evidence.some((ref) => !this.evidence.has(ref)))
@@ -265,6 +577,18 @@ export class TrackTools {
         throw new ToolValidationError("NON_MATCH_CANDIDATE", "Non-match conclusion cannot select a candidate", [
           { path: "candidateKey", message: "Omit this field entirely for no_match or uncertain" }
         ]);
+      if (conclusion.outcome === "no_match") {
+        const plausible = this.unresolvedCredit();
+        if (plausible)
+          return {
+            conclusion: {
+              outcome: "uncertain",
+              evidence: conclusion.evidence,
+              assessment: plausible,
+              reason: "A plausible recording remains. Its credits, release or duration need review."
+            }
+          };
+      }
       return { conclusion };
     }
     const candidate =
@@ -275,7 +599,7 @@ export class TrackTools {
       throw new ToolValidationError("INVALID_CANDIDATE", "Unknown or uncited candidateKey", [
         { path: "candidateKey", message: "Choose an exposed candidateKey and include it in evidence" }
       ]);
-    const assessment = assessCandidate(this.original.track, candidate, this.aliases, this.accountStore);
+    const assessment = assessCandidate(this.original.track, candidate, this.aliases, this.accountStore, this.batch);
     if (conclusion.evidence.some((ref) => this.ambiguousAliasEvidence.has(ref)))
       assessment.blockers.push("ambiguous_alias_reference");
     conclusion.assessment = assessment;
@@ -289,6 +613,7 @@ export class TrackTools {
         }
       };
     const selected = { ...candidate };
+    let account: AppleCandidate | undefined;
     // Never trust an old addableId from another account/storefront. Verify foreign IDs by ISRC now.
     if (candidate.storefront === this.accountStore) selected.addableId = candidate.id;
     else {
@@ -297,13 +622,67 @@ export class TrackTools {
         await this.trace({ event: "mapping_request", isrc: candidate.isrc, storefront: this.accountStore });
         const matches = await this.query("isrc", candidate.isrc, this.accountStore);
         await this.trace({ event: "mapping_result", candidates: matches });
-        const mapped = matches.find(
-          (c) =>
-            c.isrc === candidate.isrc &&
-            !versionConflict(candidate.name, c.name) &&
-            assessCandidate(this.original.track, c, this.aliases, this.accountStore).blockers.length === 0
+        account = runWithArtistAliasSnapshot(this.aliases, () =>
+          matches.find((c) => {
+            if (
+              conflictingRecordingLabels(candidate.name, c.name) ||
+              unconfirmedMix(candidate.albumName, c.albumName) ||
+              (candidate.contentRating && c.contentRating && candidate.contentRating !== c.contentRating)
+            )
+              return false;
+            if (
+              candidate.id === c.id &&
+              ((candidate.trackNumber && c.trackNumber && candidate.trackNumber !== c.trackNumber) ||
+                (candidate.discNumber && c.discNumber && candidate.discNumber !== c.discNumber))
+            )
+              return false;
+            const localized = () => {
+              if (
+                assessment.title.normalizedEqual &&
+                assessment.version === "agree" &&
+                assessment.duration.status === "agrees" &&
+                reviewLocalizedMapping(candidate, c, this.aliases)
+              ) {
+                assessment.mappingBasis = "localized_credits";
+                return true;
+              }
+              return false;
+            };
+            // Flattened catalog credits can preserve every name while swapping
+            // actors between characters. Require a complete binding proof.
+            if (
+              [candidate.artistName, c.artistName, candidate.name, c.name].some((s) => castMarker.test(s)) &&
+              (candidate.artistName !== c.artistName || candidate.name !== c.name)
+            )
+              return localized();
+            if (!compatibleCatalogMapping(candidate, c)) return localized();
+            // Carry the explicitly verified cover-release context through a
+            // localization, only after the native/target versions agree.
+            const requested =
+              assessment.versionBasis === "cover_release"
+                ? { ...this.original.track, originalName: `${this.original.track.originalName} (Cover)` }
+                : this.original.track;
+            const check = assessCandidate(requested, c, this.aliases, this.accountStore, this.batch);
+            if (!check.blockers.length) {
+              assessment.mappingBasis = "account_metadata";
+              // A straightforward native byline must not conceal conditional
+              // evidence needed only to approve the account-store equivalent.
+              if (check.artistIdentity.anchors?.length || check.artistIdentity.catalogCredit)
+                assessment.accountEvidence = {
+                  artistIdentity: check.artistIdentity,
+                  ...(check.versionBasis ? { versionBasis: check.versionBasis } : {})
+                };
+            } else if (
+              !assessment.artistIdentity.anchors &&
+              !assessment.artistIdentity.catalogCredit &&
+              sameLocalizedEntry(candidate, c, assessment, check)
+            )
+              assessment.mappingBasis = "localized_catalog_id";
+            else return localized();
+            return true;
+          })
         );
-        selected.addableId = mapped?.id;
+        selected.addableId = account?.id;
       } else selected.addableId = undefined;
       if (!selected.addableId) {
         assessment.accountAvailability = "unverified";
@@ -319,8 +698,9 @@ export class TrackTools {
       }
       assessment.accountAvailability = "verified";
     }
+    selected.addableStorefront = this.accountStore;
     this.signal.throwIfAborted();
-    return { conclusion, selected };
+    return { conclusion, selected, account };
   }
 
   applied(selected: AppleCandidate): AppleMatchResult {
@@ -333,12 +713,13 @@ export class TrackTools {
       status: "matched" as const,
       selectedId: selected.id,
       appleMusicId: selected.addableId,
-      appleMusicUrl: selected.url,
+      appleMusicUrl: accountSongUrl(selected),
       selectionSource: "agent" as const,
       candidates,
       reason: undefined
     };
     delete result.requestFailure;
+    delete result.unavailableRecording;
     return result;
   }
 }

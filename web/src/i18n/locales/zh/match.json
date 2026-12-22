@@ -12,6 +12,20 @@
     "copy": "复制路径",
     "copyFailed": "复制失败，请手动选择路径复制",
     "evidence": "证据引用",
+    "review": "独立模型复核（仅评估候选）：{{verdict}}",
+    "verdict": {
+      "support": "支持该候选",
+      "conflict": "证据冲突",
+      "insufficient": "证据不足",
+      "budget": "已达预算上限"
+    },
+    "catalogCredit": "逐曲署名：{{source}} 第 {{disc}} 碟第 {{track}} 曲（专辑 ID {{albumId}}，歌曲 ID {{songId}}）",
+    "anchorsChecked": "已核对艺人线索",
+    "absence": {
+      "catalog": "在 {{stores}} 按曲名和艺人检索，未找到合适的录音。",
+      "release": "在 {{stores}} 检索了曲名、艺人和指定专辑，未找到该发行版本。",
+      "storefront_isrc": "其他地区有这首录音，但在账户区 {{stores}} 按 ISRC 两次查询均无结果。"
+    },
     "states": {
       "pending": "Agent 等待中", "running": "Agent 运行中", "completed": "Agent 已完成",
       "failed": "Agent 失败", "cancelled": "Agent 已取消", "interrupted": "Agent 因重启中断",

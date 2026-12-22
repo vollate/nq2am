@@ -14,6 +14,9 @@ export type AppleSong = {
     artistName: string;
     albumName: string;
     durationInMillis?: number;
+    discNumber?: number;
+    trackNumber?: number;
+    playParams?: { id?: string; kind?: string };
     releaseDate?: string;
     isrc?: string;
     url?: string;
@@ -88,6 +91,8 @@ export type AppleApiSession = {
     signal?: AbortSignal
   ): Promise<AppleSearchPage>;
   songsByIsrc(isrc: string, storefront: string, signal?: AbortSignal): Promise<AppleSong[]>;
+  /** Opt-in read-only validation of account IDs, not a model tool. */
+  songsByIds?(ids: string[], storefront: string, signal?: AbortSignal): Promise<AppleSong[]>;
   getStorefront(): Promise<string>;
   createPlaylist(name: string, description: string, trackIds: string[]): Promise<string>;
   getStats(): AppleApiSessionStats;
@@ -110,7 +115,7 @@ async function getBrowser(): Promise<Browser> {
 
   if (!sharedBrowserPromise) {
     sharedBrowserPromise = chromium
-      .launch({ headless: true })
+      .launch({ headless: true, executablePath: process.env.NQ2AM_CHROME_PATH || undefined })
       .then((browser) => {
         sharedBrowser = browser;
         browser.on("disconnected", () => {
@@ -387,7 +392,11 @@ export class PlaywrightAppleApiSession implements AppleApiSession {
       undefined,
       signal
     );
-    return result.results?.songs?.data ?? [];
+    if (!result?.results || typeof result.results !== "object" || Array.isArray(result.results) || "errors" in result)
+      throw new Error("Invalid Apple search response");
+    const songs = result.results.songs === undefined ? [] : result.results.songs?.data;
+    if (!Array.isArray(songs) || songs.length > 15) throw new Error("Invalid Apple search response");
+    return songs;
   }
 
   async searchPage(
@@ -410,8 +419,11 @@ export class PlaywrightAppleApiSession implements AppleApiSession {
     const params = new URLSearchParams({ types: "songs", term, limit: String(limit), offset: String(offset) });
     const path = `/v1/catalog/${storefront}/search`;
     const result = await this.requestJson<SearchResponse>("search", `${path}?${params}`, undefined, signal);
-    const page = result.results?.songs;
-    const songs = page?.data ?? [];
+    // A malformed 200/error envelope is not a successful empty search.
+    if (!result?.results || typeof result.results !== "object" || Array.isArray(result.results) || "errors" in result)
+      throw new Error("Invalid Apple search response");
+    const page = result.results.songs;
+    const songs = page === undefined ? [] : page?.data;
     if (!Array.isArray(songs) || songs.length > limit) throw new Error("Invalid Apple search page");
     let nextOffset: number | null = null;
     if (page?.next) {
@@ -446,12 +458,40 @@ export class PlaywrightAppleApiSession implements AppleApiSession {
       undefined,
       signal
     );
-    return result.data ?? [];
+    if (!Array.isArray(result?.data) || "errors" in result) throw new Error("Invalid Apple ISRC response");
+    return result.data;
+  }
+
+  async songsByIds(ids: string[], storefront: string, signal?: AbortSignal): Promise<AppleSong[]> {
+    if (
+      !/^[a-z]{2}$/.test(storefront) ||
+      ids.length < 1 ||
+      ids.length > 50 ||
+      ids.some((id) => typeof id !== "string" || !/^\d{1,20}$/.test(id))
+    )
+      throw new Error("Invalid Apple catalog IDs");
+    const params = new URLSearchParams({ ids: ids.join(",") });
+    const result = await this.requestJson<{ data: AppleSong[] }>(
+      "songs",
+      `/v1/catalog/${storefront}/songs?${params}`,
+      undefined,
+      signal
+    );
+    if (
+      !Array.isArray(result?.data) ||
+      "errors" in result ||
+      result.data.some((s) => s?.type !== "songs" || !ids.includes(s.id) || !s.attributes) ||
+      new Set(result.data.map((s) => s.id)).size !== result.data.length
+    )
+      throw new Error("Invalid Apple catalog songs response");
+    return result.data;
   }
 
   async getStorefront(): Promise<string> {
     const result = await this.requestJson<StorefrontResponse>("storefront", "/v1/me/storefront");
-    return result.data?.[0]?.id ?? "us";
+    const store = result?.data?.[0]?.id;
+    if (!store || !/^[a-z]{2}$/.test(store) || "errors" in result) throw new Error("Invalid Apple storefront");
+    return store;
   }
 
   async createPlaylist(name: string, description: string, trackIds: string[]): Promise<string> {

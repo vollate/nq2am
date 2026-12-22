@@ -49,7 +49,8 @@ const FACET_RULES: readonly FacetRule[] = [
   { category: "release", facet: "media_tie", pattern: /(?:电影|电视剧|电视|动画|动漫)\s*[《「『]?/iu }
 ] as const;
 
-const FEATURED_PATTERN = /\b(?:feat(?:uring)?|ft|with)\.?\s+([^()[\]{}]+?)(?=$|\s*[-–—]|\s*[)\]】}])/giu;
+// A dash inside a credit (e.g. Jean-Ken) is not a version separator.
+const FEATURED_PATTERN = /\b(?:feat(?:uring)?|ft|with)(?:\.\s*|\s+)([^()[\]{}]+?)(?=$|\s+[-–—]\s+|\s*[)\]】}])/giu;
 // NFKC normalization has already folded full-width brackets and colons to ASCII by this point.
 const VOICE_ACTOR_PATTERN = /[([{【]\s*(?:cv|c\.v)[.:]?\s*([^)\]}】]+)[)\]}】]/giu;
 const WRAPPED_SEGMENT = /([([{（【])([^()[\]{}（）【】]+)([)\]}）】])/gu;
@@ -75,6 +76,8 @@ function matchingFacets(value: string): FacetRule[] {
 }
 
 function splitCredits(value: string): string[] {
+  // A reviewed stage name can itself contain credit separators (+α/あるふぁきゅん。).
+  if (ALIAS_GROUP_BY_NAME.has(aliasKey(value))) return [value.trim()];
   return value
     .replace(/\s+(?:and|x)\s+/giu, ",")
     .split(/[,;&/／、，+]|\s+&\s+/u)
@@ -161,7 +164,9 @@ function collectVersionDescriptors(title: string): ParsedRecordingMetadata["vers
     descriptors.push(classified);
   };
   for (const match of title.matchAll(WRAPPED_SEGMENT)) consider(match[2]);
-  const suffix = title.match(/\s*[-:：]\s*([^\n]+)$/u);
+  // Don't turn the hyphen in e.g. “God-ish (Artist Ver.)” into a second
+  // named version spanning a suffix that has already been parsed.
+  const suffix = title.match(/\s*[-:：]\s*([^\n()[\]{}【】]+)$/u);
   if (suffix) consider(suffix[1]);
   const trailing = title.match(
     /(?<=\S)\s+((?:(?:album\s+)?(?:extended|long|full)\s*(?:mix|version|ver\.?)?|radio\s+(?:edit|version)|off[\s_-]*vocal|instrumental(?:\s+version)?|karaoke|live|remix|cover|#\s*\d+\s*ver(?:sion)?\.?|[\p{L}\p{N}_+.-]+\s+ver(?:sion)?\.?)\s*)$/iu

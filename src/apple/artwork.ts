@@ -155,7 +155,10 @@ class JobArtworkComparator implements ArtworkComparator {
   }
 
   private async getPage(): Promise<Page> {
-    this.browserPromise ??= chromium.launch({ headless: true });
+    this.browserPromise ??= chromium.launch({
+      headless: true,
+      executablePath: process.env.NQ2AM_CHROME_PATH || undefined
+    });
     this.pagePromise ??= this.browserPromise.then((browser) => browser.newPage());
     return this.pagePromise;
   }

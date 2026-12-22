@@ -104,6 +104,59 @@ function fixture(provider: (n: number, body: any) => Response, overrides: Partia
   };
   return { input, bodies, events };
 }
+
+test("NetEase Japanese search suggestions prefer JP, preserve the account fallback and honor opt-out", async () => {
+  for (const nativeSearch of [true, false]) {
+    const source = original();
+    source.track = {
+      originalName: "感電",
+      artists: ["米津玄師"],
+      source: { provider: "netease", raw: {} }
+    };
+    source.candidates = [];
+    const { input, bodies } = fixture(() => response([call("complete_match", uncertain, "finish")]), {
+      original: source,
+      accountStore: "tr",
+      prefs: { ...DEFAULT_MATCH_PREFERENCES, nativeSearch }
+    });
+    await runAgentTrack(input);
+    const { suggestedSearches } = JSON.parse(bodies[0].messages[1].content);
+    const stores = suggestedSearches.map((query: { storefront: string }) => query.storefront);
+    assert.deepEqual([...new Set(stores)], nativeSearch ? ["jp", "tr"] : ["tr"]);
+    assert.equal(suggestedSearches[0].term, "感電 米津玄師");
+  }
+});
+
+test("initial context surfaces a supported deep-page recording but not intervening evidence", async () => {
+  const source = original();
+  const [exact] = source.candidates;
+  source.candidates = [
+    ...Array.from({ length: 26 }, (_, i) => ({ ...exact, id: String(i), name: "Fixture Song (Live)" })),
+    exact
+  ];
+  const { input, bodies } = fixture(
+    () =>
+      response([
+        call("complete_match", { ...matched, candidateKey: "candidate-27", evidence: ["candidate-27"] }, "finish")
+      ]),
+    { original: source }
+  );
+  const { result } = await runAgentTrack(input);
+  const data = JSON.parse(bodies[0].messages[1].content);
+  assert.equal(data.candidates.length, 5);
+  assert.equal(data.additionalCandidate.candidateKey, "candidate-27");
+  assert.equal(data.suggestedSearches[0].term, "Fixture Song Fixture Artist");
+  assert.equal(result.appleMusicId, exact.id);
+  assert.equal(bodies.length, 1);
+  const hidden = fixture(
+    () => response([call("complete_match", { ...matched, evidence: ["candidate-1", "candidate-26"] }, "invalid")]),
+    { original: source }
+  );
+  await runAgentTrack(hidden.input);
+  const feedback = JSON.parse(hidden.bodies[1].messages.at(-1).content);
+  assert.ok(!feedback.error.allowedEvidence.includes("candidate-26"));
+  assert.ok(feedback.error.allowedEvidence.includes("candidate-27"));
+});
 function unchanged(result: AppleMatchResult, before: AppleMatchResult) {
   const { agentAttempt, ...rest } = result;
   assert.deepEqual(rest, before);
@@ -388,7 +441,13 @@ test("no_match remains allowed at the finish boundary when supported by successf
   const f = fixture(
     (n) =>
       n <= 6
-        ? response([call("search_apple_music", { term: `variant-${n}`, storefront: "us", limit: 10 }, `search-${n}`)])
+        ? response([
+            call(
+              "search_apple_music",
+              { term: n === 1 ? "Fixture Song Fixture Artist" : `variant-${n}`, storefront: "us", limit: 10 },
+              `search-${n}`
+            )
+          ])
         : response([
             call(
               "complete_match",

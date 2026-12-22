@@ -12,7 +12,7 @@ async function getBrowser(): Promise<Browser> {
     return sharedBrowser;
   }
 
-  sharedBrowser = await chromium.launch({ headless: true });
+  sharedBrowser = await chromium.launch({ headless: true, executablePath: process.env.NQ2AM_CHROME_PATH || undefined });
   return sharedBrowser;
 }
 

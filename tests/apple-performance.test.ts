@@ -111,6 +111,20 @@ test("request scheduler spaces concurrent request starts without a random pause"
   assert.deepEqual(sleeps, [100, 100]);
 });
 
+test("a rate-limit deferral during a queued wait delays that start and later requests", async () => {
+  let now = 0;
+  const starts: number[] = [];
+  const scheduler = new RequestStartScheduler(100, {
+    now: () => now,
+    sleep: async (ms) => {
+      if (now === 0) scheduler.deferNextStart(750);
+      now += ms;
+    }
+  });
+  await Promise.all([1, 2, 3].map(() => scheduler.schedule(async () => starts.push(now))));
+  assert.deepEqual(starts, [0, 750, 850]);
+});
+
 test("request scheduler adds a bounded random pause after the fixed interval", async () => {
   let now = 0;
   const sleeps: number[] = [];

@@ -7,9 +7,13 @@ export type AgentAttempt = {
   runId: string;
   status: "pending" | "running" | "completed" | "failed" | "cancelled" | "interrupted";
   outcome?: AgentOutcome;
+  /** Produced by server-side catalog checks, not by the model. */
+  absence?: { scope: "catalog" | "release" | "storefront_isrc"; storefronts: string[] };
   reason?: string;
   evidence?: string[];
   assessment?: AgentCandidateAssessment;
+  /** A second, isolated model context can veto a conditional selection, never pick a song. */
+  review?: { candidateKey: string; verdict: "support" | "conflict" | "insufficient" | "budget" };
   model: string;
   completedAt?: string;
   error?: string;
@@ -41,6 +45,7 @@ export type AgentRun = {
 };
 export type AgentConclusion = {
   outcome: AgentOutcome;
+  absence?: AgentAttempt["absence"];
   candidateKey?: string;
   reason: string;
   evidence: string[];
@@ -50,12 +55,37 @@ export type AgentCandidateAssessment = {
   title: { source: string; candidate: string; normalizedEqual: boolean };
   artistIdentity: {
     status: "supported" | "unknown" | "ambiguous";
-    pairs: Array<{ source: string; candidate: string; basis: "normalized_name" | "reviewed_alias" | "snapshot_alias" }>;
+    pairs: Array<{
+      source: string;
+      candidate: string;
+      basis:
+        | "normalized_name"
+        | "reviewed_alias"
+        | "snapshot_alias"
+        | "reviewed_release"
+        | "anchored_alias"
+        | "anchored_name"
+        | "catalog_credit";
+    }>;
+    releaseCredit?: { source: string; pairs: [string, string][] };
+    anchors?: string[];
+    trackRoles?: { vocalists: string[]; billedGroups: string[]; songType?: string };
+    catalogCredit?: {
+      source: "vocadb" | "utaitedb" | "touhoudb";
+      albumId: number;
+      songId: number;
+      disc: number;
+      track: number;
+    };
     snapshotVersion: string | null;
   };
   version: "agree" | "named_omit" | "structural_omit" | "conflict";
   duration: { status: "agrees" | "mismatch" | "unknown"; deltaMs: number | null; similarity: number | null };
   accountAvailability: "account_candidate" | "requires_verification" | "verified" | "unverified";
+  mappingBasis?: "account_metadata" | "localized_catalog_id" | "localized_credits";
+  /** Conditional proof used by the account entry, separate from the native recording's own credits. */
+  accountEvidence?: Pick<AgentCandidateAssessment, "artistIdentity" | "versionBasis">;
+  versionBasis?: "cover_release" | "catalog_remix" | "release_edition";
   blockers: string[];
 };
 export type AgentAliasResult = {
@@ -79,6 +109,8 @@ export type AgentCandidateView = {
   releaseDate?: string;
   assessment?: {
     titleNormalizedEqual: boolean;
+    reviewedReleaseCredit?: boolean;
+    creditBasis?: string[];
     artistIdentity: AgentCandidateAssessment["artistIdentity"]["status"];
     version: AgentCandidateAssessment["version"];
     duration: AgentCandidateAssessment["duration"]["status"];

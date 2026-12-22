@@ -3,11 +3,11 @@ import test from "node:test";
 import type { APIRequestContext, APIResponse } from "playwright";
 import { PlaywrightAppleApiSession } from "../src/apple/api.js";
 
-function fixture(reply: (url: URL) => unknown) {
+function fixture(reply: (url: URL) => unknown, endpoint = "search") {
   const urls: URL[] = [];
   const context = {
     fetch: async (path: string) => {
-      assert.ok(path.startsWith("/v1/catalog/us/search?"), "only constructed relative search URLs");
+      assert.ok(path.startsWith(`/v1/catalog/us/${endpoint}?`), "only constructed relative catalog URLs");
       const url = new URL(path, "https://amp-api.music.apple.com");
       urls.push(url);
       const text = JSON.stringify(reply(url));
@@ -105,6 +105,43 @@ test("pagination uses the provider's next offset even when visible results omit 
   assert.equal(page.hasMore, true);
   assert.equal(page.total, null);
 });
+test("malformed 200 and error envelopes never count as successful empty searches", async (t) => {
+  for (const invalid of [
+    {},
+    { results: [] },
+    { results: { songs: {} } },
+    { results: {}, errors: [{ status: "429" }] }
+  ]) {
+    const f = fixture(() => invalid);
+    t.after(() => f.session.close());
+    await assert.rejects(f.session.searchPage("fixture", "us", 0, 10), /Invalid Apple search/);
+    await assert.rejects(f.session.search("fixture", "us"), /Invalid Apple search/);
+  }
+  const f = fixture(() => ({ results: {} }));
+  t.after(() => f.session.close());
+  assert.deepEqual(await f.session.searchPage("fixture", "us", 0, 10), {
+    songs: [],
+    hasMore: false,
+    nextOffset: null,
+    total: null
+  });
+});
+
+test("read-only store validation only accepts requested numeric song IDs and genuine catalog responses", async (t) => {
+  const f = fixture(() => ({ data: [song("19")] }), "songs");
+  t.after(() => f.session.close());
+  assert.deepEqual(await f.session.songsByIds(["19", "17"], "us"), [song("19")]);
+  assert.equal(f.urls[0].searchParams.get("ids"), "19,17");
+  for (const ids of [[], ["19?offset=1"], Array(51).fill("19")]) await assert.rejects(f.session.songsByIds(ids, "us"));
+  await assert.rejects(f.session.songsByIds(["1"], "../us"));
+  assert.equal(f.urls.length, 1);
+  for (const reply of [{ data: [song("17")] }, { data: [song("19"), song("19")] }, { data: [], errors: [{}] }, {}]) {
+    const invalid = fixture(() => reply, "songs");
+    t.after(() => invalid.session.close());
+    await assert.rejects(invalid.session.songsByIds(["19"], "us"), /Invalid Apple catalog songs/);
+  }
+});
+
 test("bad pagination bounds fail before any catalog request", async (t) => {
   const f = fixture(() => ({}));
   t.after(() => f.session.close());

@@ -200,7 +200,7 @@ export type AppleDecisionDiagnostics = {
 
 export type AppleContentRating = "explicit" | "clean";
 
-export type AppleRequestOperation = "session" | "storefront" | "search" | "isrc" | "create_playlist";
+export type AppleRequestOperation = "session" | "storefront" | "search" | "isrc" | "songs" | "create_playlist";
 
 export type AppleRequestFailure = {
   kind: "timeout" | "rate_limited" | "http" | "network" | "session" | "unknown";
@@ -238,6 +238,9 @@ export type AppleCandidate = {
   url?: string;
   artworkUrl?: string;
   durationMs?: number;
+  /** Optional release coordinates from the catalog, not inferred from search rank. */
+  discNumber?: number;
+  trackNumber?: number;
   releaseDate?: string;
   contentRating?: AppleContentRating;
   score: number;
@@ -251,6 +254,8 @@ export type AppleCandidate = {
    * user's library.
    */
   addableId?: string;
+  /** Account storefront that verified addableId; legacy unscoped IDs must be rechecked. */
+  addableStorefront?: string;
   /** Storefront this candidate's metadata was fetched from (e.g. "jp"). */
   storefront?: string;
   /** Every bounded retrieval pass that returned this catalog entry. */
@@ -270,6 +275,8 @@ export type AppleMatchResult = {
   selectedId?: string;
   selectionSource?: "auto" | "manual" | "agent";
   agentAttempt?: AgentAttempt;
+  /** A successful account-store ISRC lookup returned no entries for this native recording. */
+  unavailableRecording?: { storefront: string; isrc: string };
   appleMusicId?: string;
   appleMusicUrl?: string;
   reason?: string;

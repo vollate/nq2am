@@ -1,8 +1,8 @@
 import { mkdir, open, readdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
-import { Agent as HttpAgent, request as httpRequest } from "node:http";
-import { Agent as HttpsAgent, request as httpsRequest } from "node:https";
 import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
+import { text } from "node:stream/consumers";
+import { createDumpRequest, DumpProxyError, type DumpRequestInit } from "./dumpProxy.js";
 
 // The dump hosts are plain file servers, not the MusicBrainz web service, so they want no courtesy
 // identification. A project-specific User-Agent only makes this traffic easy to single out, so the
@@ -64,10 +64,7 @@ type DumpResponse = {
   discard: () => Promise<void>;
 };
 
-type DumpTransport = (
-  url: string,
-  init: { method?: string; headers?: Record<string, string>; signal?: AbortSignal }
-) => Promise<DumpResponse>;
+type DumpTransport = (url: string, init: DumpRequestInit) => Promise<DumpResponse>;
 
 const MAX_REDIRECTS = 5;
 
@@ -77,44 +74,40 @@ const MAX_REDIRECTS = 5;
  * collapses parallel segments back to single-stream speed. A throwaway agent per request avoids it.
  */
 function nodeTransport(): DumpTransport {
+  const send = createDumpRequest();
   return async (url, init) => {
     for (let redirects = 0; ; redirects += 1) {
-      const response = await sendOnce(url, init);
-      const location = response.header("location");
-      if (!isRedirect(response.status) || !location || redirects >= MAX_REDIRECTS) return response;
-      await response.discard();
-      url = new URL(location, url).toString();
+      const message = await send(new URL(url), init);
+      const status = message.statusCode ?? 0;
+      const location = message.headers.location;
+      if (isRedirect(status) && location && redirects < MAX_REDIRECTS) {
+        message.destroy();
+        url = new URL(location, url).toString();
+        continue;
+      }
+      return {
+        status,
+        header: (name) => singleHeader(message.headers[name.toLowerCase()]),
+        body: init.method === "HEAD" ? undefined : message,
+        discard: async () => {
+          message.destroy();
+        }
+      };
     }
   };
 }
 
-function sendOnce(
-  url: string,
-  init: { method?: string; headers?: Record<string, string>; signal?: AbortSignal }
-): Promise<DumpResponse> {
-  return new Promise((resolve, reject) => {
-    const secure = new URL(url).protocol === "https:";
-    const send = secure ? httpsRequest : httpRequest;
-    const Agent = secure ? HttpsAgent : HttpAgent;
-    const agent = new Agent({ keepAlive: false, maxSockets: 1 });
-    const request = send(
-      url,
-      { method: init.method ?? "GET", headers: init.headers, agent, signal: init.signal },
-      (message) => {
-        resolve({
-          status: message.statusCode ?? 0,
-          header: (name) => singleHeader(message.headers[name.toLowerCase()]),
-          body: init.method === "HEAD" ? undefined : message,
-          discard: async () => {
-            message.resume();
-            message.destroy();
-          }
-        });
-      }
-    );
-    request.on("error", reject);
-    request.end();
-  });
+/** The dump listing must follow the same proxy and redirect policy as the files it lists. */
+export async function downloadDumpText(url: string, signal?: AbortSignal): Promise<string> {
+  const response = await nodeTransport()(url, { signal, headers: { "accept-encoding": "identity" } });
+  try {
+    if (response.status < 200 || response.status >= 300) {
+      throw new Error(`Failed to download ${url} (${response.status})`);
+    }
+    return response.body ? await text(response.body) : "";
+  } finally {
+    await response.discard();
+  }
 }
 
 function fetchTransport(fetchImpl: typeof fetch): DumpTransport {
@@ -340,7 +333,7 @@ async function openFirstRange(
     try {
       response = await transport(url, { signal, headers: rangeHeaders(start, end, state) });
     } catch (error) {
-      if (isAbortError(error) || tries >= MAX_SEGMENT_ATTEMPTS) throw error;
+      if (isPermanentRequestError(error) || tries >= MAX_SEGMENT_ATTEMPTS) throw error;
       await delay(backoffMs(tries), signal);
       continue;
     }
@@ -364,7 +357,7 @@ async function fetchSegment(job: SegmentJob, index: number): Promise<DumpRespons
       headers: rangeHeaders(start, end, state)
     });
   } catch (error) {
-    if (isAbortError(error)) throw error;
+    if (isPermanentRequestError(error)) throw error;
     throw new TransientSegmentError(`Segment ${index} request failed: ${describeError(error)}`);
   }
   if (response.status === 206) return response;
@@ -534,7 +527,8 @@ async function remoteUnchanged(
     const length = positiveLength(response.header("content-length"));
     if (length && meta.total) return length === meta.total;
     return true;
-  } catch {
+  } catch (error) {
+    if (error instanceof DumpProxyError || isAbortError(error)) throw error;
     return true;
   }
 }
@@ -602,6 +596,10 @@ function abortError(): Error {
 
 function isAbortError(error: unknown): boolean {
   return error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError");
+}
+
+function isPermanentRequestError(error: unknown): boolean {
+  return isAbortError(error) || (error instanceof DumpProxyError && !error.retryable);
 }
 
 function asTransient(error: unknown): TransientSegmentError | undefined {

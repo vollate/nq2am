@@ -84,9 +84,13 @@ function providerErrorDetail(payload: unknown, apiKey?: string): string {
 }
 
 const tokenParameters = new Map<string, "max_tokens" | "max_completion_tokens">();
+const TOOL_CALL_REMINDER =
+  "Use the provided native tool interface now. Do not reply with prose or print tool arguments as text. Follow the current instructions, including any requirement to submit a conclusion or correction without further queries.";
+
 export class ChatClient {
   requests = 0;
   usage = emptyUsage();
+  private missingCallRetried = false;
   constructor(
     private readonly settings: AgentSettings,
     private readonly transport: Transport = fetch,
@@ -102,22 +106,26 @@ export class ChatClient {
   ): Promise<Message & { tool_calls: ToolCall[] }> {
     const endpoint = `${validateBaseUrl(this.settings.baseUrl)}/chat/completions`;
     const capabilityKey = `${endpoint}\0${this.settings.model}`;
-    let parameter = tokenParameters.get(capabilityKey) ?? "max_tokens";
+    const modernOpenAI =
+      new URL(endpoint).hostname === "api.openai.com" && /^gpt-5(?:[.-]|$)/.test(this.settings.model);
+    let parameter = tokenParameters.get(capabilityKey) ?? (modernOpenAI ? "max_completion_tokens" : "max_tokens");
     let parameterRetried = false;
     let transientRetried = false;
+    let remindToolCall = false;
     for (;;) {
       signal.throwIfAborted();
       if (this.requests >= maxRequests) throw new AgentError("LLM request limit exceeded");
       const body = {
         model: this.settings.model,
-        messages,
+        messages: remindToolCall ? [...messages, { role: "user", content: TOOL_CALL_REMINDER }] : messages,
         tools,
         // Some compatible providers (e.g. DeepSeek thinking mode) reject "required".
         // The response validator still requires actual tool calls; prose never counts as success.
         tool_choice: "auto",
         [parameter]: maxOutputTokens
       };
-      if (Buffer.byteLength(JSON.stringify(body)) > AGENT_LIMITS.contextBytes)
+      const bodyText = JSON.stringify(body);
+      if (Buffer.byteLength(bodyText) > AGENT_LIMITS.contextBytes)
         throw new AgentError("Model context exceeds 128 KiB");
       await trace({ event: "request", request: this.requests + 1, body });
       signal.throwIfAborted();
@@ -135,7 +143,7 @@ export class ChatClient {
             "Content-Type": "application/json",
             ...(this.settings.apiKey ? { Authorization: `Bearer ${this.settings.apiKey}` } : {})
           },
-          body: JSON.stringify(body)
+          body: bodyText
         });
         // Bound malicious/misconfigured compatible-server responses before parsing/logging.
         const reader = response.body?.getReader();
@@ -237,8 +245,30 @@ export class ChatClient {
         throw new AgentError(rejection);
       }
       if (!json) throw new AgentError("Invalid LLM JSON response");
-      if (json.choices?.[0]?.finish_reason === "length") throw new AgentError("LLM output limit exceeded");
-      return validateAssistant(json.choices?.[0]?.message);
+      const choice = json.choices?.[0];
+      const message = choice?.message;
+      if (choice?.finish_reason === "length") throw new AgentError("LLM output limit exceeded");
+      if (choice?.finish_reason === "content_filter" || (message?.refusal != null && message.refusal !== ""))
+        throw new AgentError("LLM response refused or filtered");
+      // Recover once per track from a normal text-only stop. Never replay model prose, translate
+      // legacy/printed calls, or retry malformed tool responses as though they were plain text.
+      if (
+        !this.missingCallRetried &&
+        this.requests < maxRequests &&
+        tools.length > 0 &&
+        choice?.finish_reason === "stop" &&
+        message?.role === "assistant" &&
+        typeof message.content === "string" &&
+        message.content.trim().length > 0 &&
+        message.function_call == null &&
+        (message.tool_calls == null || (Array.isArray(message.tool_calls) && message.tool_calls.length === 0))
+      ) {
+        this.missingCallRetried = true;
+        remindToolCall = true;
+        await trace({ event: "retry", reason: "model stopped without tool calls" });
+        continue;
+      }
+      return validateAssistant(message);
     }
   }
 }

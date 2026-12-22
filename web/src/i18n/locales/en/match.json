@@ -12,6 +12,20 @@
     "copy": "Copy path",
     "copyFailed": "Copy failed; select and copy the path manually",
     "evidence": "Evidence references",
+    "review": "Independent model review (cannot select tracks): {{verdict}}",
+    "verdict": {
+      "support": "supports the candidate",
+      "conflict": "conflicting evidence",
+      "insufficient": "insufficient evidence",
+      "budget": "budget limit reached"
+    },
+    "catalogCredit": "Track credits: {{source}}, disc {{disc}}, track {{track}} (album ID {{albumId}}, song ID {{songId}})",
+    "anchorsChecked": "Artist references checked",
+    "absence": {
+      "catalog": "No suitable recording found by title and artist in {{stores}}.",
+      "release": "No matching release found in the title, artist and album searches in {{stores}}.",
+      "storefront_isrc": "Found in another region, but both ISRC checks returned no songs in your {{stores}} store."
+    },
     "states": {
       "pending": "Agent queued", "running": "Agent running", "completed": "Agent completed",
       "failed": "Agent failed", "cancelled": "Agent cancelled", "interrupted": "Agent interrupted by restart",

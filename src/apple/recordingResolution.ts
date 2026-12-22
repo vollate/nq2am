@@ -55,6 +55,9 @@ function metadataCompatible(left: AppleCandidate, right: AppleCandidate, isrcBac
   const leftEvidence = left.evidence;
   const rightEvidence = right.evidence;
   if (!leftEvidence || !rightEvidence || !compatibleVersion(left, right)) return false;
+  // Never let a release that failed identity checks inherit eligibility from
+  // a related release (e.g. solo and featured vocals on the same album).
+  if (leftEvidence.automaticEligible !== rightEvidence.automaticEligible) return false;
   const title = titleTextSimilarity(leftEvidence.parsedCandidate.baseTitle, rightEvidence.parsedCandidate.baseTitle);
   const artist = compareArtistCredits([left.artistName], [right.artistName]);
   const difference = durationDifference(left, right);
@@ -347,7 +350,7 @@ export async function resolveRecordingDecision(
 
   if ((bestConfidence ?? 0) >= prefs.reviewThreshold) {
     decision.rejectionCause = !bestAutomaticEligible
-      ? "no related primary artist"
+      ? (winner?.evidence?.incompatibilities[0] ?? "no related primary artist")
       : (bestConfidence ?? 0) < prefs.threshold
         ? "best group is below the automatic threshold"
         : "recording-group margin is too small";

@@ -13,7 +13,11 @@ import {
   musicBrainzSnapshotDate,
   requestArtistAliasCatalogRefresh
 } from "../src/apple/artistAliasCatalog.js";
-import { emptyArtistAliasSnapshot, setLoadedArtistAliasSnapshot } from "../src/apple/artistAliasIndex.js";
+import {
+  catalogNamesAreAliases,
+  emptyArtistAliasSnapshot,
+  setLoadedArtistAliasSnapshot
+} from "../src/apple/artistAliasIndex.js";
 import {
   areApprovedArtistAliases,
   compareArtistCredits,
@@ -125,7 +129,11 @@ test("simplified and traditional Han fold together without an alias group", () =
 test("bundled aliases still work before any catalog refresh", () => {
   setLoadedArtistAliasSnapshot(emptyArtistAliasSnapshot());
   assert.equal(areApprovedArtistAliases("初音ミク", "Hatsune Miku"), true);
-  assert.equal(areApprovedArtistAliases("まらしぃ", "marasy"), false);
+  // marasy now has a reviewed Apple artist ID. A downloaded catalog is still empty,
+  // and unreviewed mechanical readings remain unsupported.
+  assert.equal(catalogNamesAreAliases("まらしぃ", "marasy", emptyArtistAliasSnapshot()), false);
+  assert.equal(areApprovedArtistAliases("まらしぃ", "marasy"), true);
+  assert.equal(areApprovedArtistAliases("まらしぃ", "marashii"), false);
 });
 
 test("catalog dump names share one entity after compile", () => {
@@ -147,6 +155,7 @@ test("catalog dump names share one entity after compile", () => {
     sources: [],
     groups
   });
+  assert.equal(catalogNamesAreAliases(identityCompactText("まらしぃ"), "marasy", snapshot), true);
   runWithArtistAliasSnapshot(snapshot, () => {
     assert.equal(areApprovedArtistAliases("まらしぃ", "marasy"), true);
   });

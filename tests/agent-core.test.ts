@@ -234,7 +234,7 @@ for (const [label, makeCalls, override] of [
   });
 }
 
-test("no_match and uncertain keep all original fields and candidates", async () => {
+test("unsupported no_match and uncertain preserve all original fields and candidates without claiming absence", async () => {
   for (const outcome of ["no_match", "uncertain"]) {
     const r = await runAgentTrack(
       execution(
@@ -242,7 +242,7 @@ test("no_match and uncertain keep all original fields and candidates", async () 
       )
     );
     const { agentAttempt, ...rest } = r.result;
-    assert.equal(agentAttempt?.outcome, outcome);
+    assert.equal(agentAttempt?.outcome, "uncertain");
     assert.deepEqual(rest, original());
   }
 });

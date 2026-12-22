@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { AgentRun } from "../src/agent/types.js";
+import { accountSongUrl } from "../src/apple/catalogMapping.js";
 import { normalizeLegacyAppleRequestFailures } from "../src/apple/requestFailure.js";
 import { getDataDir } from "../src/dataDir.js";
 import type { AppleMatchReport, MusicProvider, NormalizedPlaylist, NormalizedTrack } from "../src/types.js";
@@ -315,8 +316,11 @@ export function setTrackSelection(key: string, idx: number, appleMusicId: string
   result.selectedId = candidate.id;
   result.selectionSource = "manual";
   result.status = "matched";
-  result.appleMusicId = candidate.addableId ?? candidate.id;
-  result.appleMusicUrl = candidate.url;
+  // A manual pick identifies the native recording, not necessarily an ID in
+  // the user's store. The playlist resolver verifies it lazily before use.
+  result.appleMusicId = candidate.addableStorefront ? candidate.addableId : undefined;
+  delete result.unavailableRecording;
+  result.appleMusicUrl = accountSongUrl(candidate);
   result.reason = undefined;
   delete result.requestFailure;
   task.updatedAt = Date.now();
