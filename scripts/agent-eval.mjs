@@ -1,10 +1,14 @@
-// Explicitly opt in to paid requests. Only synthetic metadata leaves this process.
+// Explicitly opt in to ChatGPT subscription usage. Only synthetic metadata leaves this process.
+import { addUsage, emptyUsage } from "../server/agent/llm.ts";
+import { PREFIX_HASH, PROMPT_VERSION } from "../server/agent/protocol.ts";
 import { runAgentTrack } from "../server/agent/runner.ts";
+import { codexSettings } from "../server/agent/settings.ts";
 import { emptyArtistAliasSnapshot } from "../src/apple/artistAliasIndex.ts";
 import { DEFAULT_MATCH_PREFERENCES } from "../src/types.ts";
 
-const apiKey = process.env.OPENAI_API_KEY;
-if (!apiKey) throw new Error("Set OPENAI_API_KEY and run pnpm exec tsx scripts/agent-eval.mjs");
+if (process.argv.length !== 3 || process.argv[2] !== "--codex")
+  throw new Error("Use ChatGPT login: pnpm exec tsx scripts/agent-eval.mjs --codex");
+const settings = codexSettings();
 const exact = {
   id: "target",
   name: "Glass River",
@@ -53,10 +57,16 @@ const cases = [
   ]
 ];
 let passed = 0;
+const started = performance.now();
+const totalUsage = emptyUsage();
+const counts = { correctMatch: 0, wrongMatch: 0, abstained: 0, failed: 0 };
+let processed = 0;
+console.log(JSON.stringify({ ...settings, promptVersion: PROMPT_VERSION, prefixHash: PREFIX_HASH }));
 for (const [name, candidates, catalog, positive, source = exact, extra = {}, negative = "no_match"] of cases) {
+  const modelCalls = [];
   const { result, usage, fatal } = await runAgentTrack({
     runId: "eval",
-    settings: { baseUrl: "https://api.openai.com/v1", model: "gpt-5.4-nano", apiKey },
+    settings,
     original: {
       status: "ambiguous",
       track: {
@@ -86,7 +96,9 @@ for (const [name, candidates, catalog, positive, source = exact, extra = {}, neg
       songsByIsrc: async () => []
     },
     signal: new AbortController().signal,
-    trace: async () => {}
+    trace: async ({ event, call, origin }) => {
+      if (event === "tool_request" && origin !== "specialist") modelCalls.push(call.function.name);
+    }
   });
   const attempt = result.agentAttempt;
   const ok = positive
@@ -97,8 +109,36 @@ for (const [name, candidates, catalog, positive, source = exact, extra = {}, neg
         (attempt.absence?.scope === (name === "jp-store" ? "storefront_isrc" : "catalog") &&
           attempt.evidence?.length > 0));
   passed += Number(ok);
-  console.log(name, ok, attempt.outcome ?? attempt.error, usage.requests, usage.outputTokens);
+  processed++;
+  addUsage(totalUsage, usage);
+  if (attempt.status !== "completed") counts.failed++;
+  else if (!result.appleMusicId) counts.abstained++;
+  else if (ok) counts.correctMatch++;
+  else counts.wrongMatch++;
+  console.log(
+    JSON.stringify({
+      name,
+      ok,
+      status: attempt.status,
+      outcome: attempt.outcome,
+      selectedId: result.selectedId ?? null,
+      appleMusicId: result.appleMusicId ?? null,
+      scope: attempt.absence?.scope,
+      reason: ok ? undefined : (attempt.error ?? attempt.reason),
+      modelCalls,
+      usage
+    })
+  );
   if (fatal) break;
 }
+console.log(
+  JSON.stringify({
+    passed,
+    ...counts,
+    unprocessed: cases.length - processed,
+    usage: totalUsage,
+    elapsedMs: Math.round(performance.now() - started)
+  })
+);
 console.log(`${passed}/${cases.length}`);
 if (passed !== cases.length) process.exitCode = 1;

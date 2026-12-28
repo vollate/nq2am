@@ -6,7 +6,7 @@ Apple Music matching is intentionally a typed stub in this version. The first st
 
 ## Optional Agent matching
 
-The web UI supports manually triggered, OpenAI-compatible Agent matching with local debug logs. Ordinary matching never calls the LLM. See [setup, security, limits and verification](docs/agent-matching.md).
+The web UI defaults to the official Codex CLI for manual Agent matching. Run `codex login` on the server machine, choose ChatGPT, then select a model and save it in Settings. This mode uses your Codex quota and never falls back to an API key. OpenAI-compatible services are a separate opt-in. Ordinary matching never calls the LLM. See [setup, security, limits and verification](docs/agent-matching.md).
 
 ## Local Agent observability
 

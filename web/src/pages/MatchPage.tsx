@@ -497,7 +497,10 @@ export default function MatchPage() {
             {isAgentRunning && <button type="button" disabled={agentPending} onClick={() => void handleAgent(true)} className="rounded bg-slate-700 px-3 py-1">{t("agent.cancel")}</button>}
           </div>
           <progress className="w-full" value={job.agentRun.processed} max={job.agentRun.total} />
-          <p className="text-sm">{t("agent.summary", { matched: job.agentRun.matched, noMatch: job.agentRun.noMatch, uncertain: job.agentRun.uncertain, failed: job.agentRun.failed })}</p>
+          <p className="text-sm">
+            {t("agent.summary", { matched: job.agentRun.matched, noMatch: job.agentRun.noMatch, failed: job.agentRun.failed })}
+            {!!job.agentRun.uncertain && <> · {t("agent.legacyUndecided", { count: job.agentRun.uncertain })}</>}
+          </p>
           {job.agentRun.error && <p className="text-sm text-red-200">{job.agentRun.error}</p>}
           <div className="flex flex-wrap gap-2 text-xs text-slate-300"><span>{t("agent.logs")}</span><code className="select-all break-all">{job.agentRun.logDir}</code>
             <button type="button" onClick={() => void navigator.clipboard.writeText(job.agentRun!.logDir).catch(() => setRetryError(t("agent.copyFailed")))}>{t("agent.copy")}</button>

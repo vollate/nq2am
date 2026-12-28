@@ -4,6 +4,7 @@ dist/
 .codex
 .idea/
 page_example/
+/.benchmarks/
 .DS_Store
 studio/.mastra/
 studio/.env*

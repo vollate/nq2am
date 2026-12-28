@@ -11,6 +11,10 @@ export function isLoopback(host: string): boolean {
   );
 }
 
+export function isCodexModel(value: unknown): value is string {
+  return typeof value === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(value);
+}
+
 export function validateBaseUrl(value: unknown): string {
   if (typeof value !== "string" || value.length > 2048) throw new Error("Invalid Base URL");
   let url: URL;

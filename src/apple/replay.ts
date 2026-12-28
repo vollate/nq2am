@@ -92,6 +92,13 @@ export type DecisionReplayReport = DecisionMetricCounts & {
   ambiguityRate: number;
   scoreRejectionRate: number;
   errorsByCategory: Partial<Record<DecisionReplayCategory, string[]>>;
+  /** Input order, with the actual selection and account-store ID kept separate. */
+  rows: Array<
+    Pick<AppleMatchResult, "status" | "selectionSource" | "selectedId" | "appleMusicId"> & {
+      id: string;
+      rejectionCause?: string;
+    }
+  >;
 };
 
 export function evaluateDecisionReplay(items: readonly DecisionReplayItem[]): DecisionReplayReport {
@@ -134,7 +141,15 @@ export function evaluateDecisionReplay(items: readonly DecisionReplayItem[]): De
     automaticRecall: counts.samples === 0 ? 0 : counts.correctAutomatic / counts.samples,
     ambiguityRate: counts.samples === 0 ? 0 : counts.ambiguous / counts.samples,
     scoreRejectionRate: counts.samples === 0 ? 0 : counts.scoreRejected / counts.samples,
-    errorsByCategory
+    errorsByCategory,
+    rows: items.map(({ id, result }) => ({
+      id,
+      status: result.status,
+      selectionSource: result.selectionSource,
+      selectedId: result.selectedId,
+      appleMusicId: result.appleMusicId,
+      rejectionCause: result.decision?.rejectionCause
+    }))
   };
 }
 

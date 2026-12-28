@@ -14,7 +14,7 @@ import { AGENT_LIMITS, budgetStatus } from "./budget.js";
 import { CatalogReview, modelCandidate } from "./catalogReview.js";
 import { independentReview, needsReview } from "./independentReview.js";
 import { AgentError, ChatClient, emptyUsage, type Message, type ToolCall, type Transport } from "./llm.js";
-import { AGENT_TOOLS, SYSTEM_PROMPT, ToolValidationError } from "./protocol.js";
+import { AGENT_TOOLS, CONCLUSION_TOOLS, SYSTEM_PROMPT, ToolValidationError } from "./protocol.js";
 import { alternateTitleSearch, planAgentRecoverySearches } from "./recovery.js";
 import { AgentIOError, type AgentTrace, redact } from "./storage.js";
 import { type QueryCache, TrackTools } from "./tools.js";
@@ -169,14 +169,15 @@ export async function runAgentTrack(input: TrackExecution): Promise<TrackExecuti
           artistReview,
           reviewedLocalRelease,
           checkedSearches: checked.length ? checked : undefined,
+          timingReview: review.timingReview(),
           searchStatus: reviewedLocalRelease
             ? "Prefer the credited account release if version and duration agree. Do not repeat searches for this confirmed credit."
             : creditDispute
-              ? "Artist check complete. If no specific new lead can resolve these credits, return uncertain now. Repeating these names will not disambiguate them."
+              ? "Artist check complete. Pursue a specific new credit or release lead if available. Otherwise submit no_match citing the blocked candidates. Do not repeat these names."
               : checked.length
                 ? review.scopeComplete
                   ? "Required searches complete. Decide from these results; cite the checked searches for no_match if only unrelated hits remain."
-                  : "Incomplete scope. Do not repeat pages or infer absence. Only follow a concrete lead."
+                  : "Incomplete scope. Follow concrete leads only. If no candidate is verifiable, submit no_match without claiming catalog absence."
                 : undefined,
           suggestedSearches:
             reviewedLocalRelease || artistReview?.links || creditDispute || review.scopeComplete
@@ -222,7 +223,12 @@ export async function runAgentTrack(input: TrackExecution): Promise<TrackExecuti
       for (;;) {
         // Capture admission before the request; its existing retries still consume the same hard budget.
         const concludeOnly = runtime().finishRequired;
-        const assistant = await client.request(messages, AGENT_TOOLS, signal, input.trace);
+        const assistant = await client.request(
+          messages,
+          concludeOnly ? CONCLUSION_TOOLS : AGENT_TOOLS,
+          signal,
+          input.trace
+        );
         signal.throwIfAborted();
         messages.push(assistant);
         const calls = assistant.tool_calls;
@@ -237,7 +243,7 @@ export async function runAgentTrack(input: TrackExecution): Promise<TrackExecuti
           await input.trace({ event: "tool_request", call });
           let completion: Awaited<ReturnType<TrackTools["complete"]>>;
           try {
-            completion = await tools.complete(call.function.arguments);
+            completion = await tools.complete(call.function.arguments, review.timingReview());
           } catch (error) {
             // Do not recover IO, cancellation, security or provider failures as model formatting mistakes.
             if (!(error instanceof ToolValidationError)) throw error;
@@ -258,18 +264,15 @@ export async function runAgentTrack(input: TrackExecution): Promise<TrackExecuti
             continue;
           }
           const proposed = completion.conclusion;
-          if (proposed.outcome !== "matched") {
-            const absence = review.absence(proposed.outcome === "no_match");
-            if (absence) completion = { conclusion: absence };
-            else if (proposed.outcome === "no_match") {
-              completion = {
-                conclusion: {
-                  ...proposed,
-                  outcome: "uncertain",
-                  reason: "No completed search of the requested recording in all required storefronts."
-                }
-              };
-            }
+          // A blocked selection or a plausible unresolved credit carries its own
+          // assessment. Never replace that rejection with a catalog absence claim.
+          if (proposed.outcome === "no_match" && !proposed.assessment) {
+            completion = {
+              conclusion: review.absence(proposed.evidence) ?? {
+                ...proposed,
+                reason: "No verified match from the available evidence. Original selection preserved."
+              }
+            };
           }
           const { conclusion, selected } = completion;
           if (
@@ -288,10 +291,11 @@ export async function runAgentTrack(input: TrackExecution): Promise<TrackExecuti
               deadline - now(),
               completion.account
             );
-            if (attempt.review.verdict !== "support") {
+            if (attempt.review.verdict === "budget") throw new AgentError("Independent review budget exhausted");
+            if (attempt.review.verdict === "reject") {
               completion = {
                 conclusion: {
-                  outcome: "uncertain",
+                  outcome: "no_match",
                   reason: `Independent recording review: ${attempt.review.verdict}. Original selection preserved.`,
                   assessment: conclusion.assessment,
                   evidence: conclusion.evidence
@@ -315,7 +319,7 @@ export async function runAgentTrack(input: TrackExecution): Promise<TrackExecuti
             await respond(call, {}, started, {
               code: "FINISH_REQUIRED",
               message:
-                "Exploration is closed. Submit complete_match alone. no_match is valid when search evidence supports it; budget exhaustion alone means uncertain."
+                "Exploration is closed. Submit complete_match alone: matched for a verified recording, otherwise no_match. A budget limit is not evidence of absence."
             });
             continue;
           }
@@ -346,7 +350,10 @@ export async function runAgentTrack(input: TrackExecution): Promise<TrackExecuti
             continue;
           }
           if (call.function.name === "search_apple_music") {
-            review.observe(JSON.parse(call.function.arguments), output as AgentCandidatePage, call.id);
+            const page = output as AgentCandidatePage;
+            review.observe(JSON.parse(call.function.arguments), page, call.id);
+            const timingReview = review.timingReview();
+            if (timingReview) output = { ...page, timingReview };
           }
           await respond(call, output as object, started);
         }

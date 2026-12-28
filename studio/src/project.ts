@@ -27,6 +27,7 @@ export function projectedManifest(value: unknown) {
   const manifest = object(value);
   return {
     model: manifest.model ?? null,
+    ...(manifest.provider ? { provider: manifest.provider } : {}),
     promptVersion: manifest.promptVersion ?? null,
     prefixHash: manifest.prefixHash ?? null
   };
@@ -122,6 +123,7 @@ export function projectTrack(source: TrackSource): { traceId: string; spans: Cre
     ...root.metadata,
     executionStatus: status,
     outcome,
+    ...(manifest.provider ? { provider: manifest.provider } : {}),
     model: manifest.model ?? null,
     promptVersion: manifest.promptVersion ?? null,
     prefixHash: manifest.prefixHash ?? null,
@@ -175,9 +177,10 @@ export function projectTrack(source: TrackSource): { traceId: string; spans: Cre
         }
         retryNext = false;
         const body = object(data.body);
+        const codex = data.provider === "codex";
         request = create(
-          `http-${e.line}`,
-          `HTTP ${data.request ?? "?"} · ${body.model ?? "LLM"}`,
+          `${codex ? "codex" : "http"}-${e.line}`,
+          `${codex ? "Codex" : "HTTP"} ${data.request ?? "?"} · ${body.model ?? "LLM"}`,
           SpanType.MODEL_GENERATION,
           e,
           round
@@ -196,10 +199,16 @@ export function projectTrack(source: TrackSource): { traceId: string; spans: Cre
       }
       case "response":
       case "transport_error": {
-        if (!request || request.metadata?.responseRecorded) throw new SkipTrace("invalid_log");
+        if (!request || request.metadata?.responseRecorded) {
+          // Login and configuration can fail before any Codex turn starts.
+          if (data.provider !== "codex" || data.event !== "transport_error") throw new SkipTrace("invalid_log");
+          point(e, "Codex preflight", root).error = { message: data.error ?? "Codex preflight failed" };
+          break;
+        }
         close(request, e);
         const body = object(data.body);
-        const choice = object(body.choices?.[0]);
+        const choice =
+          data.provider === "codex" && body.role === "assistant" ? { message: body } : object(body.choices?.[0]);
         const usage = object(data.usage);
         const providerUsage = object(body.usage);
         const cached = count(usage.cachedTokens) ?? count(providerUsage.prompt_cache_hit_tokens);

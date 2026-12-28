@@ -4,10 +4,14 @@
     "start": "Agent 匹配（{{count}}）",
     "scopeLabel": "Agent 匹配范围",
     "source": "Agent",
-    "billing": "Agent 按所选范围处理歌曲，可能产生 LLM 费用。选择「已选择」可仅处理勾选歌曲。仅验证通过的成功匹配会替换原结果；运行日志包含歌曲及模型上下文。",
+    "billing": "Agent 按所选范围处理歌曲，使用 Codex 订阅额度或所配置的兼容服务（可能计费）。选择「已选择」可仅处理勾选歌曲。仅验证通过的成功匹配会替换原结果；运行日志包含歌曲及模型上下文。",
     "configure": "请先在设置页配置 Agent 模型",
     "cancel": "取消 Agent",
-    "summary": "成功 {{matched}} · 无匹配 {{noMatch}} · 不确定 {{uncertain}} · 失败 {{failed}}",
+    "summary": "匹配 {{matched}} · 无匹配 {{noMatch}} · 执行失败 {{failed}}",
+    "legacyUndecided": "旧版未判定 {{count}}",
+    "notVerified": "没有候选通过全部核验。",
+    "storeNotVerified": "未能核实账户区的对应录音。",
+    "identityNotVerified": "现有署名、版本或时长证据不足以确认是同一录音。",
     "logs": "本地日志（不自动清理）：",
     "copy": "复制路径",
     "copyFailed": "复制失败，请手动选择路径复制",
@@ -15,6 +19,7 @@
     "review": "独立模型复核（仅评估候选）：{{verdict}}",
     "verdict": {
       "support": "支持该候选",
+      "reject": "未通过录音核验",
       "conflict": "证据冲突",
       "insufficient": "证据不足",
       "budget": "已达预算上限"
@@ -29,7 +34,7 @@
     "states": {
       "pending": "Agent 等待中", "running": "Agent 运行中", "completed": "Agent 已完成",
       "failed": "Agent 失败", "cancelled": "Agent 已取消", "interrupted": "Agent 因重启中断",
-      "matched": "Agent 已验证匹配", "no_match": "Agent 无匹配（保留原结果）", "uncertain": "Agent 不确定（保留原结果）"
+      "matched": "Agent 已验证匹配", "no_match": "Agent 无匹配（保留原结果）", "uncertain": "旧版 Agent 未判定（保留原结果）"
     }
   },
   "loading": "正在加载匹配报告…",

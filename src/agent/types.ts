@@ -1,19 +1,35 @@
 /** Shared, JSON-only Agent API contracts. Credentials never appear in task state. */
-export type AgentSettings = { baseUrl: string; model: string; apiKey?: string };
-export type AgentSettingsView = { baseUrl: string; model: string; hasApiKey: boolean; configured: boolean };
-export type AgentSettingsUpdate = { baseUrl?: string; model?: string; apiKey?: string | null };
-export type AgentOutcome = "matched" | "no_match" | "uncertain";
+export type AgentProvider = "codex" | "compatible";
+export type AgentSettings =
+  | { provider: "codex"; model: string; baseUrl?: never; apiKey?: never }
+  | { provider?: "compatible"; baseUrl: string; model: string; apiKey?: string; keyBaseUrl?: string };
+export type AgentSettingsView = {
+  provider: AgentProvider;
+  baseUrl: string;
+  model: string;
+  hasApiKey: boolean;
+  keyBaseUrl?: string;
+  configured: boolean;
+};
+export type AgentSettingsUpdate = {
+  provider?: AgentProvider;
+  baseUrl?: string;
+  model?: string;
+  apiKey?: string | null;
+};
+export type AgentOutcome = "matched" | "no_match";
 export type AgentAttempt = {
   runId: string;
   status: "pending" | "running" | "completed" | "failed" | "cancelled" | "interrupted";
-  outcome?: AgentOutcome;
-  /** Produced by server-side catalog checks, not by the model. */
+  /** Older persisted reports can still contain the pre-binary outcome. */
+  outcome?: AgentOutcome | "uncertain";
+  /** Only a server-verified scoped absence. A no_match alone is not an absence claim. */
   absence?: { scope: "catalog" | "release" | "storefront_isrc"; storefronts: string[] };
   reason?: string;
   evidence?: string[];
   assessment?: AgentCandidateAssessment;
   /** A second, isolated model context can veto a conditional selection, never pick a song. */
-  review?: { candidateKey: string; verdict: "support" | "conflict" | "insufficient" | "budget" };
+  review?: { candidateKey: string; verdict: "support" | "reject" | "budget" | "conflict" | "insufficient" };
   model: string;
   completedAt?: string;
   error?: string;
@@ -33,8 +49,10 @@ export type AgentRun = {
   currentIndex?: number;
   matched: number;
   noMatch: number;
-  uncertain: number;
+  /** Read-only compatibility with historical run summaries. */
+  uncertain?: number;
   failed: number;
+  provider?: AgentProvider;
   model: string;
   logDir: string;
   promptVersion: string;

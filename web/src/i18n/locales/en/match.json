@@ -4,10 +4,14 @@
     "start": "Agent match ({{count}})",
     "scopeLabel": "Agent match scope",
     "source": "Agent",
-    "billing": "Agent processes the chosen scope and may incur LLM charges. Choose Selected to use checked tracks only. Only verified matches replace results. Local logs contain song data and model context.",
+    "billing": "Agent processes the chosen scope using your Codex quota or a configured compatible service (charges may apply). Choose Selected to use checked tracks only. Only verified matches replace results. Local logs contain song data and model context.",
     "configure": "Configure an Agent model in Settings first",
     "cancel": "Cancel Agent",
-    "summary": "Matched {{matched}} · No match {{noMatch}} · Uncertain {{uncertain}} · Failed {{failed}}",
+    "summary": "Matched {{matched}} · No match {{noMatch}} · Failed {{failed}}",
+    "legacyUndecided": "Undecided (legacy) {{count}}",
+    "notVerified": "No candidate passed all checks.",
+    "storeNotVerified": "No corresponding recording was verified in your store.",
+    "identityNotVerified": "Credits, version or duration did not establish the same recording.",
     "logs": "Local logs (not automatically deleted):",
     "copy": "Copy path",
     "copyFailed": "Copy failed; select and copy the path manually",
@@ -15,6 +19,7 @@
     "review": "Independent model review (cannot select tracks): {{verdict}}",
     "verdict": {
       "support": "supports the candidate",
+      "reject": "recording not verified",
       "conflict": "conflicting evidence",
       "insufficient": "insufficient evidence",
       "budget": "budget limit reached"
@@ -29,7 +34,7 @@
     "states": {
       "pending": "Agent queued", "running": "Agent running", "completed": "Agent completed",
       "failed": "Agent failed", "cancelled": "Agent cancelled", "interrupted": "Agent interrupted by restart",
-      "matched": "Agent verified match", "no_match": "Agent found no match (original kept)", "uncertain": "Agent uncertain (original kept)"
+      "matched": "Agent verified match", "no_match": "Agent found no match (original kept)", "uncertain": "No decision by legacy agent (original kept)"
     }
   },
   "loading": "Loading match report…",

@@ -12,9 +12,16 @@ export default function AgentAttempt({ result }: { result: AppleMatchResult }) {
   const localIdentity = attempt?.assessment?.accountEvidence?.artistIdentity;
   const credit = identity?.catalogCredit ?? localIdentity?.catalogCredit;
   const anchored = [identity, localIdentity].some((item) => item?.status === "supported" && !!item.anchors?.length);
-  const reason = attempt?.outcome === "no_match" && attempt.absence
-    ? t(`agent.absence.${attempt.absence.scope}`, { stores: attempt.absence.storefronts.join(" / ").toUpperCase() })
-    : attempt?.reason ?? attempt?.error;
+  let reason = attempt?.error ?? attempt?.reason;
+  if (attempt?.outcome === "no_match") {
+    if (attempt.absence) {
+      reason = t(`agent.absence.${attempt.absence.scope}`, { stores: attempt.absence.storefronts.join(" / ").toUpperCase() });
+    } else if (attempt.assessment?.accountAvailability === "unverified") {
+      reason = t("agent.storeNotVerified");
+    } else {
+      reason = t(attempt.assessment ? "agent.identityNotVerified" : "agent.notVerified");
+    }
+  }
   return <div className="mt-1 max-w-xl break-words text-xs text-violet-200">
     {result.selectionSource === "agent" && <span className="mr-2 rounded bg-violet-500/20 px-1">{t("agent.source")}</span>}
     {attempt && <><span>{t(`agent.states.${attempt.outcome ?? attempt.status}`)}</span>

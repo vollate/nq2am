@@ -1,5 +1,6 @@
 import type { AgentCandidatePage, AgentCandidateView, AgentConclusion } from "../../src/agent/types.js";
 import { aliasKey, normalizeRecordingText, parseRecordingMetadata } from "../../src/apple/recordingMetadata.js";
+import { MAX_EVIDENCE_REFS } from "./protocol.js";
 import type { RecoverySearch } from "./recovery.js";
 import { requestedCredit } from "./releaseCredits.js";
 import type { AgentTrace } from "./storage.js";
@@ -22,7 +23,7 @@ export function modelCandidate(c: AgentCandidateView) {
 type Search = Pick<RecoverySearch, "term" | "storefront">;
 type Scope = { evidence: string[]; releaseOnly: boolean };
 
-/** Only a successful search of this track can support a negative conclusion.
+/** Only a successful search of this track can support a scoped absence claim.
  * Do not confuse the end of a cached page with catalog exhaustion. */
 export class CatalogReview {
   private readonly closed = new Map<string, Scope>();
@@ -73,11 +74,25 @@ export class CatalogReview {
     return this.stores.every((store) => this.closed.has(store));
   }
 
-  /** A model can rule out unrelated artists; the deterministic path requires
-   * harder evidence. In either case the server supplies the actual search refs. */
-  absence(modelRejected = false): AgentConclusion | undefined {
-    if (!this.scopeComplete || (!modelRejected && !this.tools.onlyIncompatible())) return;
+  // Only bylines actually returned by a completed title + artist search can
+  // be disputed this way. A stale page, a release probe or a hint won't do.
+  timingReview() {
+    const account = this.closed.get(this.tools.accountStore);
+    if (!this.scopeComplete || !account || account.releaseOnly) return;
+    const pairs = this.tools.timingPairs(account.evidence);
+    if (!pairs.length) return;
+    // Don't ask for a conclusion that would require truncating its evidence.
+    const refs = new Set(pairs.flatMap((p) => [p.searchRef, p.candidateKey, p.conflictingVersionKey]));
+    if (refs.size <= MAX_EVIDENCE_REFS) return pairs;
+  }
+
+  /** A binary rejection alone does not establish absence. Require hard conflicts
+   * or the model's citations of the completed search chain in every store. */
+  absence(citations: readonly string[] = []): AgentConclusion | undefined {
+    if (!this.scopeComplete) return;
     const scopes = [...this.closed.values()];
+    const evidence = scopes.flatMap((s) => s.evidence);
+    if (!this.tools.onlyIncompatible() && !evidence.every((ref) => citations.includes(ref))) return;
     const region = this.stores.join(" / ").toUpperCase();
     const releaseOnly = scopes.some((s) => s.releaseOnly);
     const scope = releaseOnly
@@ -87,7 +102,7 @@ export class CatalogReview {
       outcome: "no_match",
       absence: { scope: releaseOnly ? "release" : "catalog", storefronts: this.stores },
       reason: `No suitable recording found in the checked ${region} ${scope}.`,
-      evidence: scopes.flatMap((s) => s.evidence)
+      evidence
     };
   }
 

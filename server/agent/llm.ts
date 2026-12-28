@@ -1,20 +1,16 @@
 import { setTimeout as delay } from "node:timers/promises";
 import type { AgentConnectionTest, AgentSettings, AgentUsage } from "../../src/agent/types.js";
 import { AGENT_LIMITS } from "./budget.js";
+import { codexCalls, codexTurn } from "./codex.js";
+import { AgentError } from "./errors.js";
 import { validateBaseUrl } from "./security.js";
-import { type AgentTrace, redact } from "./storage.js";
+import { AgentIOError, type AgentTrace, redact } from "./storage.js";
+
+export { AgentError } from "./errors.js";
 
 export type Message = Record<string, unknown> & { role: string };
 export type ToolCall = { id: string; type: "function"; function: { name: string; arguments: string } };
 export type Transport = typeof fetch;
-export class AgentError extends Error {
-  constructor(
-    message: string,
-    readonly fatal = false
-  ) {
-    super(message);
-  }
-}
 export const emptyUsage = (): AgentUsage => ({
   inputTokens: null,
   outputTokens: null,
@@ -96,6 +92,59 @@ export class ChatClient {
     private readonly transport: Transport = fetch,
     private readonly now = Date.now
   ) {}
+
+  private async requestCodex(
+    messages: Message[],
+    tools: unknown[],
+    signal: AbortSignal,
+    trace: AgentTrace,
+    maxRequests: number,
+    maxOutputTokens: number
+  ) {
+    signal.throwIfAborted();
+    if (this.requests >= maxRequests) throw new AgentError("LLM request limit exceeded");
+    const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(AGENT_LIMITS.requestMs)]);
+    const started = this.now();
+    const { model } = this.settings;
+    try {
+      const { text, usage, names } = await codexTurn(model, messages, tools, requestSignal, async () => {
+        await trace({
+          event: "request",
+          provider: "codex",
+          request: this.requests + 1,
+          body: { model, messages, tools }
+        });
+        requestSignal.throwIfAborted();
+        this.requests++;
+      });
+      addUsage(this.usage, usage);
+      requestSignal.throwIfAborted();
+      // Codex CLI reports tokens after completion; it has no per-turn max_output_tokens flag.
+      if (usage.outputTokens === null || usage.outputTokens > maxOutputTokens)
+        throw new AgentError("Codex output token count missing or over limit");
+      const message = validateAssistant({ role: "assistant", tool_calls: codexCalls(text, names, this.requests) });
+      await trace({ event: "response", provider: "codex", durationMs: this.now() - started, body: message, usage });
+      requestSignal.throwIfAborted();
+      return message;
+    } catch (error) {
+      if (error instanceof AgentIOError) throw error;
+      if (this.usage.requests < this.requests) addUsage(this.usage, emptyRequestUsage());
+      const failure = requestSignal.aborted
+        ? new AgentError("Codex request cancelled or timed out")
+        : error instanceof AgentError
+          ? error
+          : new AgentError("Cannot run Codex or validate its structured response", true);
+      await trace({
+        event: "transport_error",
+        provider: "codex",
+        durationMs: this.now() - started,
+        error: failure.message
+      });
+      signal.throwIfAborted();
+      throw failure;
+    }
+  }
+
   async request(
     messages: Message[],
     tools: unknown[],
@@ -104,7 +153,11 @@ export class ChatClient {
     maxRequests: number = AGENT_LIMITS.llmRequests,
     maxOutputTokens: number = AGENT_LIMITS.outputTokens
   ): Promise<Message & { tool_calls: ToolCall[] }> {
-    const endpoint = `${validateBaseUrl(this.settings.baseUrl)}/chat/completions`;
+    if (this.settings.provider === "codex")
+      return this.requestCodex(messages, tools, signal, trace, maxRequests, maxOutputTokens);
+    const baseUrl = validateBaseUrl(this.settings.baseUrl);
+    const apiKey = !this.settings.keyBaseUrl || this.settings.keyBaseUrl === baseUrl ? this.settings.apiKey : undefined;
+    const endpoint = `${baseUrl}/chat/completions`;
     const capabilityKey = `${endpoint}\0${this.settings.model}`;
     const modernOpenAI =
       new URL(endpoint).hostname === "api.openai.com" && /^gpt-5(?:[.-]|$)/.test(this.settings.model);
@@ -141,7 +194,7 @@ export class ChatClient {
           signal: requestSignal,
           headers: {
             "Content-Type": "application/json",
-            ...(this.settings.apiKey ? { Authorization: `Bearer ${this.settings.apiKey}` } : {})
+            ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {})
           },
           body: bodyText
         });

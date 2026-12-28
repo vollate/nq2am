@@ -108,8 +108,8 @@ export class AgentService {
       processed: 0,
       matched: 0,
       noMatch: 0,
-      uncertain: 0,
       failed: 0,
+      provider: settings.provider ?? "compatible",
       model: settings.model,
       logDir,
       promptVersion: PROMPT_VERSION,
@@ -234,7 +234,6 @@ export class AgentService {
         run.processed++;
         if (attempt.outcome === "matched") run.matched++;
         else if (attempt.outcome === "no_match") run.noMatch++;
-        else if (attempt.outcome === "uncertain") run.uncertain++;
         else run.failed++;
         task.updatedAt = (this.deps.now ?? Date.now)();
         await this.persist();

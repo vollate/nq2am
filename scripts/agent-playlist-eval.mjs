@@ -1,19 +1,21 @@
-// pnpm exec tsx scripts/agent-playlist-eval.mjs --playlist FILE [--report FILE] [--agent] [--verify-store] [--workers 1|2] [--out NEW_FILE]
+// pnpm exec tsx scripts/agent-playlist-eval.mjs --playlist FILE [--report FILE] [--agent --codex] [--verify-store] [--workers 1|2] [--out NEW_FILE]
 import { open, readFile } from "node:fs/promises";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import { addUsage, emptyUsage } from "../server/agent/llm.ts";
-import { PROMPT_VERSION } from "../server/agent/protocol.ts";
+import { PREFIX_HASH, PROMPT_VERSION } from "../server/agent/protocol.ts";
 import { prepareAgentBatch, runAgentTrack } from "../server/agent/runner.ts";
+import { codexSettings } from "../server/agent/settings.ts";
 import { createAppleApiSession } from "../src/apple/api.ts";
 import { loadArtistAliasCatalogSnapshot } from "../src/apple/artistAliasCatalog.ts";
 import { matchAppleMusic } from "../src/apple/matcher.ts";
 import { DEFAULT_MATCH_PREFERENCES as prefs } from "../src/types.ts";
 
-const model = "gpt-5.4-nano";
+const settings = codexSettings();
 const statuses = ["matched", "ambiguous", "score_rejected", "not_found", "request_failed", "not_implemented"];
 const readJson = async (path) => JSON.parse(await readFile(path, "utf8"));
 const elapsed = (start) => Math.round(performance.now() - start);
-let stage = "arguments: --playlist FILE [--report FILE] [--agent] [--verify-store] [--workers 1|2] [--out NEW_FILE]";
+let stage =
+  "arguments: --playlist FILE [--report FILE] [--agent --codex] [--verify-store] [--workers 1|2] [--out NEW_FILE]";
 
 function validateReport(report, playlist, verifyOnly) {
   if (
@@ -47,6 +49,7 @@ function cooperationStats() {
   const aliases = () => ({ calls: 0, completed: 0, found: 0, ambiguous: 0, not_found: 0, unavailable: 0 });
   const stats = {
     requests: { selector: 0, reviewer: 0 },
+    selectorRequestsWithTimingReview: 0,
     aliases: { specialist: aliases(), model: aliases() },
     artistReviews: 0,
     recoverySearches: { album: 0, title: 0 }
@@ -55,6 +58,14 @@ function cooperationStats() {
     if (event === "request") {
       const reviewer = body.tools?.some((tool) => tool.function?.name === "review_recording");
       stats.requests[reviewer ? "reviewer" : "selector"]++;
+      // Count contexts containing the structured field, not occurrences of its name in the system prompt.
+      if (
+        !reviewer &&
+        body.messages.some(
+          ({ role, content }) => (role === "user" || role === "tool") && content?.includes('"timingReview":[')
+        )
+      )
+        stats.selectorRequestsWithTimingReview++;
     } else if (event === "artist_review") stats.artistReviews++;
     else if (event === "recovery_search" && (role === "album" || role === "title")) stats.recoverySearches[role]++;
     else if (event === "tool_request" && call.function.name === "lookup_artist_aliases") {
@@ -99,14 +110,14 @@ async function verifyStore(results, apple, storefront) {
   return { storefront, tracks: rows.length, uniqueIds: ids.length, present, playable, sameIsrc, verified };
 }
 
-async function evaluate(options, playlist, report, apiKey) {
+async function evaluate(options, playlist, report) {
   const started = performance.now();
   const workers = Number(options.workers);
   const usage = emptyUsage();
   const cooperation = cooperationStats();
   let fatal = false;
   let zeroRequestDecisions = 0;
-  let modelHttpMs = 0;
+  let modelCallMs = 0;
   let apple;
   try {
     let session, accountStore;
@@ -155,7 +166,7 @@ async function evaluate(options, playlist, report, apiKey) {
       stage = "agent evaluation";
       const shared = {
         runId: "playlist-eval",
-        settings: { baseUrl: "https://api.openai.com/v1", model, apiKey },
+        settings,
         prefs,
         session,
         accountStore,
@@ -164,7 +175,7 @@ async function evaluate(options, playlist, report, apiKey) {
         signal: new AbortController().signal,
         trace: async (entry) => {
           cooperation.observe(entry);
-          if (entry.event === "response" || entry.event === "transport_error") modelHttpMs += entry.durationMs;
+          if (entry.event === "response" || entry.event === "transport_error") modelCallMs += entry.durationMs;
         }
       };
       shared.batch = await prepareAgentBatch(
@@ -200,8 +211,10 @@ async function evaluate(options, playlist, report, apiKey) {
         unresolved: pending.length,
         agent: {
           enabled: !!options.agent,
-          model,
+          provider: settings.provider,
+          model: settings.model,
           promptVersion: PROMPT_VERSION,
+          prefixHash: PREFIX_HASH,
           workers,
           fatal,
           processed: attempts.length,
@@ -215,7 +228,7 @@ async function evaluate(options, playlist, report, apiKey) {
                 )
               }
             : undefined,
-          modelHttpMs,
+          modelCallMs,
           statuses: counts(attempts, "status"),
           noMatchScopes: counts(
             attempts.flatMap((a) => (a.absence ? [a.absence] : [])),
@@ -250,16 +263,18 @@ async function main() {
       report: path,
       out: path,
       agent: { type: "boolean" },
+      codex: { type: "boolean" },
       "verify-store": { type: "boolean" },
       workers: { type: "string", default: "1" }
     }
   });
   if (!options.playlist || options.report === "" || options.out === "" || !["1", "2"].includes(options.workers))
     throw new Error();
-  const apiKey = process.env.OPENAI_API_KEY?.trim();
-  delete process.env.OPENAI_API_KEY; // Do not pass it to Chromium.
-  if (options.agent && !apiKey) {
-    stage = "--agent requires OPENAI_API_KEY";
+  // Never pass API keys to Chromium or opt an old --agent invocation into subscription use.
+  delete process.env.OPENAI_API_KEY;
+  delete process.env.CODEX_API_KEY;
+  if (options.agent !== options.codex) {
+    stage = "use --agent --codex together with the local ChatGPT login";
     throw new Error();
   }
   stage = "normalized playlist input";
@@ -282,7 +297,7 @@ async function main() {
   stage = "private output (requires a new file)";
   const output = options.out && (await open(options.out, "wx", 0o600));
   try {
-    const result = await evaluate(options, playlist, report, apiKey);
+    const result = await evaluate(options, playlist, report);
     stage = "private report write";
     if (output) await output.writeFile(JSON.stringify(result.report));
     return result.metrics;

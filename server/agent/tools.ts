@@ -2,11 +2,16 @@ import type { AgentAliasResult, AgentCandidateView, AgentConclusion } from "../.
 import type { AppleApiSession, AppleSearchPage, AppleSong } from "../../src/apple/api.js";
 import { type ArtistAliasSnapshot, runWithArtistAliasSnapshot } from "../../src/apple/artistAliasIndex.js";
 import { accountSongUrl, compatibleCatalogMapping } from "../../src/apple/catalogMapping.js";
-import { aliasKey, parseRecordingMetadata } from "../../src/apple/recordingMetadata.js";
+import {
+  aliasKey,
+  compareArtistCredits,
+  parseRecordingMetadata,
+  splitArtistCredits
+} from "../../src/apple/recordingMetadata.js";
 import { albumSimilarity, unconfirmedMix } from "../../src/apple/scoring.js";
 import { compareVersionRelation, REVIEWED_ARTIST_ALIASES } from "../../src/index.js";
 import type { AppleCandidate, AppleMatchResult, MatchPreferences } from "../../src/types.js";
-import { castMarker } from "./artistReview.js";
+import { castMarker, compatibleCreditShape } from "./artistReview.js";
 import { assessCandidate, conflictingRecordingLabels, sameLocalizedEntry } from "./assessment.js";
 import { type AgentBatch, albumSearchLead } from "./batchReview.js";
 import { AGENT_LIMITS } from "./budget.js";
@@ -43,6 +48,7 @@ export function lookupAliases(names: string[], snapshot: ArtistAliasSnapshot): A
 }
 
 export type QueryCache = Map<string, AppleSong[] | AppleSearchPage>;
+type TimingPair = { candidateKey: string; conflictingVersionKey: string; searchRef: string };
 
 export function versionConflict(source: string, candidate: string): boolean {
   return compareVersionRelation(parseRecordingMetadata(source), parseRecordingMetadata(candidate)) === "conflict";
@@ -80,6 +86,7 @@ export class TrackTools {
   private readonly candidates = new Map<string, AppleCandidate>();
   private readonly known = new Map<string, string>();
   private readonly evidence = new Set<string>();
+  private readonly searchHits = new Map<string, string>();
   private readonly ambiguousAliasEvidence = new Set<string>();
   private readonly originalKeys: string[] = [];
   private readonly assessments = new Map<string, ReturnType<typeof assessCandidate>>();
@@ -131,6 +138,7 @@ export class TrackTools {
         // Never reuse a score, eligibility decision or mapping from the stale record.
         this.candidates.set(existing, candidate);
         this.assessments.delete(existing);
+        this.searchHits.delete(existing);
       }
       return existing;
     }
@@ -210,9 +218,51 @@ export class TrackTools {
     return false;
   }
 
+  // A runtime shared with a known incompatible edition of the same song is
+  // not an independent witness to a different byline. Compare visible entries
+  // only, in one storefront. This can never establish a match or close a search.
+  timingPairs(accountRefs: readonly string[]): TimingPair[] {
+    const { track } = this.original;
+    if (track.artists.length !== 1 || splitArtistCredits(track.artists).length !== 1) return [];
+    const conflicts = new Map<number, string | null>();
+    for (const [key, c] of this.candidates) {
+      if (!this.evidence.has(key) || c.storefront !== this.accountStore || !c.durationMs) continue;
+      const a = this.check(key);
+      if (a.duration.deltaMs === null || a.duration.deltaMs > 500 || !a.title.normalizedEqual) continue;
+      if (a.version === "conflict" && a.blockers.length === 1 && a.artistIdentity.status === "supported")
+        conflicts.set(c.durationMs, conflicts.has(c.durationMs) ? null : key);
+    }
+    const pairs: TimingPair[] = [];
+    if (!conflicts.size) return pairs;
+    for (const [key, searchRef] of this.searchHits) {
+      if (!accountRefs.includes(searchRef)) continue;
+      const c = this.candidateFor(key);
+      const other = c.durationMs && conflicts.get(c.durationMs);
+      if (!other || (c.isrc && c.isrc === this.candidateFor(other).isrc)) continue;
+      const a = this.check(key);
+      if (!a.title.normalizedEqual || a.version !== "agree" || a.artistIdentity.status !== "unknown") continue;
+      if (a.blockers.length !== 1 || albumSimilarity(track.albumName, c.albumName) === 1) continue;
+      if (!compatibleCreditShape(track.artists[0], c.artistName) || splitArtistCredits([c.artistName]).length !== 1)
+        continue;
+      // Localized credits can look completely unrelated under edit distance.
+      const latin = /\p{Script=Latin}/u;
+      if (latin.test(track.artists[0]) !== latin.test(c.artistName)) continue;
+      const credits = runWithArtistAliasSnapshot(this.aliases, () =>
+        compareArtistCredits(track.artists, [c.artistName])
+      );
+      if (!credits.hasPrimaryRelationship) pairs.push({ candidateKey: key, conflictingVersionKey: other, searchRef });
+    }
+    return pairs;
+  }
+
   // Near-identical timing plus the title OR the release is a plausible lead,
   // never proof of a vocalist. A reissue may have different album metadata.
-  private unresolvedCredit() {
+  private unresolvedCredit(evidence: string[], timingPairs: TimingPair[]) {
+    const reviewed = new Set<string>();
+    for (const { candidateKey, conflictingVersionKey, searchRef } of timingPairs) {
+      if (evidence.includes(candidateKey) && evidence.includes(conflictingVersionKey) && evidence.includes(searchRef))
+        reviewed.add(candidateKey);
+    }
     for (const [key, candidate] of this.candidates) {
       const a = this.check(key);
       if (a.version === "conflict" || a.duration.status === "mismatch") continue;
@@ -224,7 +274,7 @@ export class TrackTools {
         (a.title.normalizedEqual &&
           (a.artistIdentity.status === "ambiguous" ||
             albumAgrees ||
-            (a.duration.deltaMs !== null && a.duration.deltaMs <= 500)))
+            (a.duration.deltaMs !== null && a.duration.deltaMs <= 500 && !reviewed.has(key))))
       )
         return a;
     }
@@ -545,9 +595,11 @@ export class TrackTools {
         nextOffset: args.offset + args.limit < this.originalKeys.length ? args.offset + args.limit : null,
         candidates: this.originalKeys.slice(args.offset, args.offset + args.limit).map((key) => this.view(key))
       };
-    else if (name === "search_apple_music")
-      output = await this.searchPage(args.term, this.store(args.storefront), args.offset ?? 0, args.limit);
-    else {
+    else if (name === "search_apple_music") {
+      const page = await this.searchPage(args.term, this.store(args.storefront), args.offset ?? 0, args.limit);
+      for (const c of page.candidates) this.searchHits.set(c.candidateKey, callId);
+      output = page;
+    } else {
       const candidates = (await this.query("isrc", args.isrc, this.store(args.storefront))).slice(0, 10);
       output = {
         offset: 0,
@@ -562,7 +614,8 @@ export class TrackTools {
   }
 
   async complete(
-    text: string
+    text: string,
+    timingPairs: TimingPair[] = []
   ): Promise<{ conclusion: AgentConclusion; selected?: AppleCandidate; account?: AppleCandidate }> {
     const conclusion = parseToolArguments("complete_match", text) as AgentConclusion;
     this.signal.throwIfAborted();
@@ -572,22 +625,15 @@ export class TrackTools {
         "Unknown evidence reference; copy exposed candidateKeys or successful evidenceRef values",
         [{ path: "evidence", message: "ISRCs and invented tool-name labels are not references" }]
       );
-    if (conclusion.outcome !== "matched") {
+    if (conclusion.outcome === "no_match") {
       if (conclusion.candidateKey)
         throw new ToolValidationError("NON_MATCH_CANDIDATE", "Non-match conclusion cannot select a candidate", [
-          { path: "candidateKey", message: "Omit this field entirely for no_match or uncertain" }
+          { path: "candidateKey", message: "Omit this field entirely for no_match" }
         ]);
-      if (conclusion.outcome === "no_match") {
-        const plausible = this.unresolvedCredit();
-        if (plausible)
-          return {
-            conclusion: {
-              outcome: "uncertain",
-              evidence: conclusion.evidence,
-              assessment: plausible,
-              reason: "A plausible recording remains. Its credits, release or duration need review."
-            }
-          };
+      const plausible = this.unresolvedCredit(conclusion.evidence, timingPairs);
+      if (plausible) {
+        conclusion.assessment = plausible;
+        conclusion.reason = "No verified match: the available credits, release or duration do not establish identity.";
       }
       return { conclusion };
     }
@@ -606,8 +652,8 @@ export class TrackTools {
     if (assessment.blockers.length)
       return {
         conclusion: {
-          outcome: "uncertain",
-          reason: `Server could not validate recording identity: ${assessment.blockers.join(", ")}. Original selection preserved.`,
+          outcome: "no_match",
+          reason: `Recording identity check failed: ${assessment.blockers.join(", ")}. Original selection preserved.`,
           evidence: conclusion.evidence,
           assessment
         }
@@ -689,8 +735,8 @@ export class TrackTools {
         assessment.blockers.push("account_store_unverified");
         return {
           conclusion: {
-            outcome: "uncertain",
-            reason: "Account-store availability could not be verified",
+            outcome: "no_match",
+            reason: "No verified match in the account storefront.",
             evidence: conclusion.evidence,
             assessment
           }
