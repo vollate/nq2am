@@ -1,8 +1,10 @@
+import { createServer } from "node:http";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import cors from "cors";
 import express from "express";
 import { localAgentOnly } from "./agent/security.js";
+import { listen } from "./listen.js";
 import agentRouter from "./routes/agent.js";
 import appleRouter from "./routes/apple.js";
 import artistAliasCatalogRouter from "./routes/artistAliasCatalog.js";
@@ -35,18 +37,18 @@ export async function startServer(port: number): Promise<void> {
     res.sendFile(join(webDist, "index.html"));
   });
 
-  app.listen(port, async () => {
-    process.stdout.write(`nq2am server running at http://localhost:${port}\n`);
-    // In dev the Vite server (with HMR) is the browser target and opens itself,
-    // so skip auto-opening this (statically-served) port.
-    if (process.env.NQ2AM_NO_OPEN) {
-      return;
-    }
+  // A port already shared with Vite must not change independently on watch restarts.
+  const pinned = Boolean(process.env.NQ2AM_DEV_PORT);
+  const host = pinned ? "127.0.0.1" : undefined;
+  const boundPort = await listen(createServer(app), port, host, !pinned);
+  const url = `http://${host ?? "localhost"}:${boundPort}`;
+  process.stdout.write(`nq2am server running at ${url}\n`);
+  if (!process.env.NQ2AM_NO_OPEN) {
     const { default: open } = await import("open");
-    await open(`http://localhost:${port}`);
-  });
+    await open(url);
+  }
 }
 
 // Auto-start when run directly
-const DEFAULT_PORT = Number(process.env.PORT) || 3001;
-startServer(DEFAULT_PORT);
+const port = Number(process.env.NQ2AM_DEV_PORT ?? process.env.PORT) || 3001;
+await startServer(port);

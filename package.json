@@ -15,7 +15,7 @@
     "build": "tsc -p tsconfig.json",
     "build:web": "cd web && pnpm run build",
     "build:all": "pnpm run build && pnpm run build:web",
-    "dev": "concurrently -k -n server,web -c blue,green \"pnpm run dev:server\" \"pnpm run dev:web\"",
+    "dev": "tsx scripts/dev.ts",
     "dev:server": "NQ2AM_NO_OPEN=1 tsx watch server/index.ts",
     "dev:web": "cd web && pnpm exec vite --open",
     "studio": "pnpm --filter @nq2am/studio dev",
