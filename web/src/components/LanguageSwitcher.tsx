@@ -15,10 +15,10 @@ export default function LanguageSwitcher() {
       value={current}
       onChange={(e) => i18n.changeLanguage(e.target.value)}
       aria-label={t("language.label")}
-      className="rounded-md border border-slate-600 bg-slate-800 px-2 py-1 text-xs text-slate-200 focus:border-indigo-500 focus:outline-none"
+      className="h-10 rounded-md border border-slate-600 bg-slate-800 px-0.5 text-xs text-slate-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 sm:h-8 sm:px-2"
     >
       {SUPPORTED_LANGUAGES.map((lng) => (
-        <option key={lng} value={lng}>
+        <option key={lng} value={lng} lang={lng}>
           {t(`language.${lng}`)}
         </option>
       ))}

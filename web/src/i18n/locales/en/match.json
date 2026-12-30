@@ -4,8 +4,13 @@
     "start": "Agent match ({{count}})",
     "scopeLabel": "Agent match scope",
     "source": "Agent",
-    "billing": "Agent processes the chosen scope using your Codex quota or a configured compatible service (charges may apply). Choose Selected to use checked tracks only. Only verified matches replace results. Local logs contain song data and model context.",
+    "billing": "Agent uses your Codex quota or a configured compatible service (charges may apply). Choose Selected for checked tracks only. Only verified matches replace results. Local logs include song data and model context.",
     "configure": "Configure an Agent model in Settings first",
+    "checking": "Checking Agent settings…",
+    "settingsFailed": "Couldn’t load Agent settings.",
+    "started": "Agent started. Refreshing status…",
+    "cancelRequested": "Cancellation requested. Refreshing Agent status…",
+    "progress": "Agent matching progress",
     "cancel": "Cancel Agent",
     "summary": "Matched {{matched}} · No match {{noMatch}} · Failed {{failed}}",
     "legacyUndecided": "Undecided (legacy) {{count}}",
@@ -14,6 +19,8 @@
     "identityNotVerified": "Credits, version or duration did not establish the same recording.",
     "logs": "Local logs (not automatically deleted):",
     "copy": "Copy path",
+    "copied": "Copied",
+    "details": "Review and evidence",
     "copyFailed": "Copy failed; select and copy the path manually",
     "evidence": "Evidence references",
     "review": "Independent model review (cannot select tracks): {{verdict}}",
@@ -38,11 +45,15 @@
     }
   },
   "loading": "Loading match report…",
+  "refreshFailed": "Couldn’t refresh task status. {{error}}",
+  "refresh": "Refresh",
+  "selectionFailed": "Couldn’t save your choice. {{error}}",
   "matchFailed": "Match failed: {{error}}",
   "unknownError": "unknown error",
   "backToRetry": "Back to playlist to retry",
   "matching": {
     "title": "Matching to Apple Music…",
+    "label": "Apple Music matching progress",
     "progress": "{{processed}} of {{total}} tracks",
     "starting": "Starting…",
     "background": "You can leave this page — matching continues in the background."
@@ -67,6 +78,7 @@
     "pending": "Pending"
   },
   "tabs": {
+    "label": "Filter tracks by match status",
     "all": "All ({{count}})",
     "ambiguous": "Ambiguous ({{count}})",
     "score_rejected": "Score rejected ({{count}})",
@@ -79,6 +91,7 @@
   "emptyRequestFailed": "No tracks with request failures.",
   "emptyNotFound": "No not-found tracks.",
   "reselect": "Reselect",
+  "reselectTrack": "Reselect version for {{name}}",
   "reselectTitle": "Reselect version",
   "noMatch": "Mark as no match",
   "noMatchSelected": "✓ Marked no match",
@@ -88,7 +101,7 @@
     "name": "Name",
     "artists": "Artists",
     "status": "Status",
-    "appleIdReason": "Apple ID / Reason"
+    "appleIdReason": "Apple Music ID / Reason"
   },
   "manual": "(manual)",
   "nativeNotice": "Found in the track's native region. It will be added correctly, but your library shows it using your account region's language.",
@@ -119,13 +132,16 @@
   "exportUnmatchedTitle": "Download the tracks that did not match as a portable .json file",
   "createPlaylist": "Create Apple Music Playlist",
   "creating": "Creating…",
-  "createdMessage": "Apple Music playlist created{{idSuffix}}.",
-  "createdIdSuffix": " (ID: {{playlistId}})",
+  "creatingNotice": "Creating your Apple Music playlist…",
+  "createAnother": "Create another Apple Music playlist",
+  "retryCreate": "Retry Apple Music playlist creation",
+  "createdMessage": "Apple Music playlist created.",
+  "createdIdSuffix": "ID: {{playlistId}}",
   "createDialog": {
     "title": "Create Apple Music Playlist",
-    "name": "Playlist name",
+    "name": "Playlist name (required)",
     "nameRequired": "Enter a playlist name.",
-    "description": "Description",
+    "description": "Description (optional)",
     "cancel": "Cancel",
     "confirm": "Create playlist",
     "creating": "Creating…",
@@ -145,8 +161,9 @@
     "choose": "Choose",
     "exact": "exact",
     "open": "open ↗",
+    "openLabel": "Open {{name}} in Apple Music (new tab)",
     "score": "score {{score}}",
     "version": "version: {{version}}",
-    "explicit": "E"
+    "explicit": "Explicit content"
   }
 }

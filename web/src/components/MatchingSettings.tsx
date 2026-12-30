@@ -1,89 +1,161 @@
 import type { TFunction } from "i18next";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api } from "../api";
 import type { ArtistAliasCatalogStatus, MatchPreferences } from "../types";
 
-const DEFAULTS: MatchPreferences = {
-  scoringVersion: 3,
-  threshold: 0.86,
-  reviewThreshold: 0.62,
-  ambiguousGap: 0.08,
-  preferDurationMatch: true,
-  explicitPreference: "none",
-  preferOriginalVersion: true,
-  storefront: "",
-  nativeSearch: true,
-  cjkDetection: "source",
-  matchConcurrency: 3,
-  appleRequestIntervalMs: 150,
-  appleRequestTimeoutMs: 15_000,
-  appleMaxAttempts: 3,
-  appleRetryBaseDelayMs: 750,
-  appleRandomPauseEnabled: true,
-  appleRandomPauseMinMs: 250,
-  appleRandomPauseMaxMs: 750,
-  artworkTimeoutMs: 8_000,
-};
+const focusClass = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400";
+const inputClass = `min-w-0 w-full rounded-md border border-slate-500 bg-slate-900 px-3 py-2 text-slate-100 placeholder:text-slate-400 ${focusClass}`;
+const secondaryClass = `rounded-md border border-slate-500 bg-slate-900 px-4 py-2 text-sm font-medium text-slate-100 hover:border-indigo-400 disabled:opacity-50 ${focusClass}`;
+const panelClass = "space-y-4 rounded-lg border border-slate-700 bg-slate-800 p-4 text-sm";
+
+const performanceFields = [
+  { key: "matchConcurrency", name: "concurrency", min: 1, max: 10 },
+  { key: "appleRequestIntervalMs", name: "interval", min: 0, max: 10_000 },
+  { key: "appleRequestTimeoutMs", name: "requestTimeout", min: 1_000, max: 120_000 },
+  { key: "appleMaxAttempts", name: "maxAttempts", min: 1, max: 10 },
+  { key: "appleRetryBaseDelayMs", name: "retryDelay", min: 0, max: 60_000 },
+  { key: "artworkTimeoutMs", name: "artworkTimeout", min: 1_000, max: 120_000 },
+] as const;
+const pauseFields = [
+  { key: "appleRandomPauseMinMs", name: "min", min: 0, max: 60_000 },
+  { key: "appleRandomPauseMaxMs", name: "max", min: 0, max: 60_000 },
+] as const;
+type NumericField = (typeof performanceFields)[number] | (typeof pauseFields)[number];
+type NumericValues = Partial<Record<NumericField["key"], string>>;
+
+function errorMessage(err: unknown) {
+  return err instanceof Error ? err.message : String(err);
+}
+
+function useSettingsResource<T>(load: () => Promise<T>) {
+  const [data, setData] = useState<T | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let active = true;
+    load().then((next) => {
+      if (active) setData(next);
+    }).catch((err) => {
+      if (active) setLoadError(errorMessage(err));
+    });
+    return () => { active = false; };
+  }, [load, attempt]);
+
+  function retry() {
+    setLoadError(null);
+    setAttempt((n) => n + 1);
+  }
+  return { data, setData, loadError, retry };
+}
+
+function LoadError({ message, retry }: { message: string; retry: () => void }) {
+  const { t } = useTranslation("settings");
+  return (
+    <div role="alert" className="flex flex-wrap items-center gap-3 text-red-200">
+      <p className="wrap-anywhere">{message}</p>
+      <button type="button" onClick={retry} className={secondaryClass}>{t("buttons.retry")}</button>
+    </div>
+  );
+}
 
 export default function MatchingSettings() {
   const { t } = useTranslation("settings");
-  const [prefs, setPrefs] = useState<MatchPreferences | null>(null);
+  const { data: savedPrefs, setData: setSavedPrefs, loadError, retry } = useSettingsResource(api.getPreferences);
+  const [changes, setChanges] = useState<Partial<MatchPreferences>>({});
+  const [drafts, setDrafts] = useState<NumericValues>({});
+  const [performanceOpen, setPerformanceOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    let cancelled = false;
-    api
-      .getPreferences()
-      .then((p) => {
-        if (!cancelled) setPrefs(p);
-      })
-      .catch((err) => {
-        if (!cancelled)
-          setError(err instanceof Error ? err.message : String(err));
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+  if (loadError !== null) {
+    return (
+      <section className={panelClass}>
+        <LoadError message={t("matching.loadFailed", { error: loadError })} retry={retry} />
+      </section>
+    );
+  }
+  if (!savedPrefs) {
+    return <p role="status" className={`${panelClass} text-slate-400`}>{t("matching.loading")}</p>;
+  }
 
-  function patch(p: Partial<MatchPreferences>) {
-    setPrefs((prev) => ({ ...(prev ?? DEFAULTS), ...p }));
+  const prefs = { ...savedPrefs, ...changes };
+  const errors: NumericValues = {};
+  // Hidden pause drafts stay editable if re-enabled, but never replace the saved range while off.
+  const fields = prefs.appleRandomPauseEnabled ? [...performanceFields, ...pauseFields] : performanceFields;
+  for (const { key, min, max } of fields) {
+    const raw = drafts[key] ?? String(savedPrefs[key]);
+    const value = Number(raw);
+    if (!raw.trim() || !Number.isInteger(value) || value < min || value > max) {
+      errors[key] = t("matching.performance.integerError", { min, max });
+    } else {
+      prefs[key] = value;
+    }
+  }
+  const rangeError = prefs.appleRandomPauseEnabled && !errors.appleRandomPauseMinMs &&
+    !errors.appleRandomPauseMaxMs && prefs.appleRandomPauseMinMs > prefs.appleRandomPauseMaxMs;
+  const firstInvalid = fields.find(({ key }) => errors[key] || (rangeError && key === "appleRandomPauseMinMs"));
+  const performanceDirty = prefs.appleRandomPauseEnabled !== savedPrefs.appleRandomPauseEnabled ||
+    fields.some(({ key }) => errors[key] || prefs[key] !== savedPrefs[key]);
+  const dirty = performanceDirty || (Object.keys(changes) as (keyof MatchPreferences)[])
+    .some((key) => prefs[key] !== savedPrefs[key]);
+
+  function clearFeedback() {
     setSaved(false);
+    setError(null);
+  }
+
+  function patch(update: Partial<MatchPreferences>) {
+    setChanges((prev) => ({ ...prev, ...update }));
+    clearFeedback();
   }
 
   async function save() {
-    if (!prefs) return;
-    if (prefs.appleRandomPauseMinMs > prefs.appleRandomPauseMaxMs) {
-      setSaved(false);
-      setError(t("matching.performance.randomPause.rangeError"));
+    if (saving) return;
+    clearFeedback();
+    if (firstInvalid) {
+      setPerformanceOpen(true);
+      requestAnimationFrame(() => document.getElementById(firstInvalid.key)?.focus());
       return;
     }
     setSaving(true);
-    setError(null);
     try {
       const next = await api.putPreferences(prefs);
-      setPrefs(next);
+      setSavedPrefs(next);
+      setChanges({});
+      setDrafts({});
       setSaved(true);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorMessage(err));
     } finally {
       setSaving(false);
     }
   }
 
-  if (!prefs) {
+  function numberField(field: NumericField) {
+    const { key, name } = field;
+    const pause = name === "min" || name === "max";
     return (
-      <div className="rounded-lg border border-slate-700 bg-slate-800 p-4 text-sm text-slate-400">
-        {t("matching.loading")}
-      </div>
+      <NumberPreference
+        key={key}
+        field={field}
+        label={pause ? t(`matching.performance.randomPause.${name}Label`) : t(`matching.performance.${name}.label`)}
+        tooltip={pause ? t(`matching.performance.randomPause.${name}Tooltip`) : t(`matching.performance.${name}.tooltip`)}
+        help={pause ? undefined : t(`matching.performance.${name}.help`)}
+        value={drafts[key] ?? String(prefs[key])}
+        error={errors[key]}
+        rangeError={pause && rangeError}
+        onChange={(value) => {
+          setDrafts((prev) => ({ ...prev, [key]: value }));
+          clearFeedback();
+        }}
+      />
     );
   }
 
   return (
-    <div className="space-y-4 rounded-lg border border-slate-700 bg-slate-800 p-5">
+    <section className={`${panelClass} text-slate-300`}>
       <div>
         <div className="flex flex-wrap items-center gap-2">
           <h2 className="text-lg font-semibold text-white">{t("matching.title")}</h2>
@@ -91,341 +163,353 @@ export default function MatchingSettings() {
             {t("matching.scoringVersion", { version: prefs.scoringVersion })}
           </span>
         </div>
-        <p className="mt-1 text-sm text-slate-400">
-          {t("matching.description")}
-        </p>
+        <p className="mt-1 text-slate-400">{t("matching.description")}</p>
       </div>
 
-      {error && (
-        <div className="rounded-md border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-200">
-          {error}
-        </div>
-      )}
-
-      <div className="grid gap-4 sm:grid-cols-2">
-        <label className="flex flex-col gap-1 text-sm text-slate-300">
-          <FieldTitle tooltip={t("matching.explicit.tooltip")}>
-            {t("matching.explicit.label")}
-          </FieldTitle>
-          <select
-            value={prefs.explicitPreference}
-            onChange={(e) =>
-              patch({
-                explicitPreference: e.target
-                  .value as MatchPreferences["explicitPreference"],
-              })
-            }
-            className="rounded-md border border-slate-600 bg-slate-900 px-3 py-2 text-slate-100 focus:border-indigo-500 focus:outline-none"
-          >
-            <option value="none">{t("matching.explicit.options.none")}</option>
-            <option value="explicit">
-              {t("matching.explicit.options.explicit")}
-            </option>
-            <option value="clean">
-              {t("matching.explicit.options.clean")}
-            </option>
-          </select>
-          <span className="text-xs text-slate-500">
-            {t("matching.explicit.help")}
-          </span>
-        </label>
-
-        <label className="flex flex-col gap-1 text-sm text-slate-300">
-          <FieldTitle tooltip={t("matching.storefront.tooltip")}>
-            {t("matching.storefront.label")}
-          </FieldTitle>
-          <input
-            type="text"
-            value={prefs.storefront}
-            onChange={(e) => patch({ storefront: e.target.value })}
-            placeholder={t("matching.storefront.placeholder")}
-            className="rounded-md border border-slate-600 bg-slate-900 px-3 py-2 text-slate-100 placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none"
-          />
-          <span className="text-xs text-slate-500">
-            {t("matching.storefront.help")}
-          </span>
-        </label>
-      </div>
-
-      <div className="flex flex-col gap-2">
-        <label className="flex items-center gap-2 text-sm text-slate-300">
-          <input
-            type="checkbox"
-            className="h-4 w-4 accent-indigo-500"
-            checked={prefs.preferDurationMatch}
-            onChange={(e) => patch({ preferDurationMatch: e.target.checked })}
-          />
-          <FieldTitle tooltip={t("matching.preferDurationTooltip")}>
-            {t("matching.preferDuration")}
-          </FieldTitle>
-        </label>
-        <label className="flex items-center gap-2 text-sm text-slate-300">
-          <input
-            type="checkbox"
-            className="h-4 w-4 accent-indigo-500"
-            checked={prefs.preferOriginalVersion}
-            onChange={(e) => patch({ preferOriginalVersion: e.target.checked })}
-          />
-          <FieldTitle tooltip={t("matching.preferOriginalTooltip")}>
-            {t("matching.preferOriginal")}
-          </FieldTitle>
-        </label>
-        <label className="flex items-center gap-2 text-sm text-slate-300">
-          <input
-            type="checkbox"
-            className="h-4 w-4 accent-indigo-500"
-            checked={prefs.nativeSearch}
-            onChange={(e) => patch({ nativeSearch: e.target.checked })}
-          />
-          <FieldTitle tooltip={t("matching.nativeSearchTooltip")}>
-            {t("matching.nativeSearch")}
-          </FieldTitle>
-        </label>
-        <span className="ml-6 text-xs text-slate-500">
-          {t("matching.nativeSearchHelp")}
-        </span>
-      </div>
-
-      {prefs.nativeSearch && (
-        <label className="flex max-w-sm flex-col gap-1 text-sm text-slate-300">
-          <FieldTitle tooltip={t("matching.cjk.tooltip")}>
-            {t("matching.cjk.label")}
-          </FieldTitle>
-          <select
-            value={prefs.cjkDetection}
-            onChange={(e) =>
-              patch({
-                cjkDetection: e.target
-                  .value as MatchPreferences["cjkDetection"],
-              })
-            }
-            className="rounded-md border border-slate-600 bg-slate-900 px-3 py-2 text-slate-100 focus:border-indigo-500 focus:outline-none"
-          >
-            <option value="source">{t("matching.cjk.options.source")}</option>
-            <option value="text">{t("matching.cjk.options.text")}</option>
-          </select>
-          <span className="text-xs text-slate-500">{t("matching.cjk.help")}</span>
-        </label>
-      )}
-
-      <AliasCatalogSettings />
-
-      <section className="space-y-4 border-t border-slate-700 pt-4">
-        <div>
-          <h3 className="text-sm font-semibold text-slate-100">
-            {t("matching.performance.title")}
-          </h3>
-          <p className="mt-1 text-xs leading-relaxed text-slate-500">
-            {t("matching.performance.description")}
-          </p>
-        </div>
-
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          <NumberPreference
-            label={t("matching.performance.concurrency.label")}
-            tooltip={t("matching.performance.concurrency.tooltip")}
-            help={t("matching.performance.concurrency.help")}
-            value={prefs.matchConcurrency}
-            min={1}
-            max={10}
-            onChange={(value) => patch({ matchConcurrency: value })}
-          />
-          <NumberPreference
-            label={t("matching.performance.interval.label")}
-            tooltip={t("matching.performance.interval.tooltip")}
-            help={t("matching.performance.interval.help")}
-            value={prefs.appleRequestIntervalMs}
-            min={0}
-            max={10_000}
-            step={50}
-            unit="ms"
-            onChange={(value) => patch({ appleRequestIntervalMs: value })}
-          />
-          <NumberPreference
-            label={t("matching.performance.requestTimeout.label")}
-            tooltip={t("matching.performance.requestTimeout.tooltip")}
-            help={t("matching.performance.requestTimeout.help")}
-            value={prefs.appleRequestTimeoutMs}
-            min={1_000}
-            max={120_000}
-            step={1_000}
-            unit="ms"
-            onChange={(value) => patch({ appleRequestTimeoutMs: value })}
-          />
-          <NumberPreference
-            label={t("matching.performance.maxAttempts.label")}
-            tooltip={t("matching.performance.maxAttempts.tooltip")}
-            help={t("matching.performance.maxAttempts.help")}
-            value={prefs.appleMaxAttempts}
-            min={1}
-            max={10}
-            onChange={(value) => patch({ appleMaxAttempts: value })}
-          />
-          <NumberPreference
-            label={t("matching.performance.retryDelay.label")}
-            tooltip={t("matching.performance.retryDelay.tooltip")}
-            help={t("matching.performance.retryDelay.help")}
-            value={prefs.appleRetryBaseDelayMs}
-            min={0}
-            max={60_000}
-            step={250}
-            unit="ms"
-            onChange={(value) => patch({ appleRetryBaseDelayMs: value })}
-          />
-          <NumberPreference
-            label={t("matching.performance.artworkTimeout.label")}
-            tooltip={t("matching.performance.artworkTimeout.tooltip")}
-            help={t("matching.performance.artworkTimeout.help")}
-            value={prefs.artworkTimeoutMs}
-            min={1_000}
-            max={120_000}
-            step={1_000}
-            unit="ms"
-            onChange={(value) => patch({ artworkTimeoutMs: value })}
-          />
-        </div>
-
-        <div className="space-y-3 border-t border-slate-700/70 pt-4">
-          <div className="flex items-start justify-between gap-4">
-            <div className="min-w-0">
-              <FieldTitle tooltip={t("matching.performance.randomPause.tooltip")}>
-                <span className="text-sm text-slate-200">
-                  {t("matching.performance.randomPause.label")}
-                </span>
-              </FieldTitle>
-              <p className="mt-1 text-xs leading-relaxed text-slate-500">
-                {t("matching.performance.randomPause.help")}
-              </p>
-            </div>
-            <Toggle
-              checked={prefs.appleRandomPauseEnabled}
-              label={t("matching.performance.randomPause.label")}
-              onChange={(checked) => patch({ appleRandomPauseEnabled: checked })}
-            />
+      <fieldset disabled={saving} aria-busy={saving} className="min-w-0 space-y-4">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div className="flex min-w-0 flex-col gap-1">
+            <FieldTitle id="explicitPreference" label={t("matching.explicit.label")} tooltip={t("matching.explicit.tooltip")} />
+            <select
+              id="explicitPreference"
+              value={prefs.explicitPreference}
+              onChange={(e) => patch({ explicitPreference: e.target.value as MatchPreferences["explicitPreference"] })}
+              className={inputClass}
+            >
+              <option value="none">{t("matching.explicit.options.none")}</option>
+              <option value="explicit">{t("matching.explicit.options.explicit")}</option>
+              <option value="clean">{t("matching.explicit.options.clean")}</option>
+            </select>
+            <span className="text-xs text-slate-400">{t("matching.explicit.help")}</span>
           </div>
-
-          {prefs.appleRandomPauseEnabled && (
-            <div className="grid gap-4 sm:grid-cols-2">
-              <NumberPreference
-                label={t("matching.performance.randomPause.minLabel")}
-                tooltip={t("matching.performance.randomPause.minTooltip")}
-                value={prefs.appleRandomPauseMinMs}
-                min={0}
-                max={60_000}
-                step={50}
-                unit="ms"
-                onChange={(value) => patch({ appleRandomPauseMinMs: value })}
-              />
-              <NumberPreference
-                label={t("matching.performance.randomPause.maxLabel")}
-                tooltip={t("matching.performance.randomPause.maxTooltip")}
-                value={prefs.appleRandomPauseMaxMs}
-                min={0}
-                max={60_000}
-                step={50}
-                unit="ms"
-                onChange={(value) => patch({ appleRandomPauseMaxMs: value })}
-              />
-            </div>
-          )}
+          <div className="flex min-w-0 flex-col gap-1">
+            <FieldTitle id="storefront" label={t("matching.storefront.label")} tooltip={t("matching.storefront.tooltip")} />
+            <input
+              id="storefront"
+              type="text"
+              value={prefs.storefront}
+              onChange={(e) => patch({ storefront: e.target.value })}
+              placeholder={t("matching.storefront.placeholder")}
+              className={inputClass}
+            />
+            <span className="text-xs text-slate-400">{t("matching.storefront.help")}</span>
+          </div>
         </div>
-      </section>
 
-      <div className="flex items-center gap-3">
+        <div className="space-y-1">
+          {([
+            ["preferDurationMatch", "preferDuration"],
+            ["preferOriginalVersion", "preferOriginal"],
+            ["nativeSearch", "nativeSearch"],
+          ] as const).map(([key, name]) => (
+            <FieldTitle key={key} id={key} label={t(`matching.${name}`)} tooltip={t(`matching.${name}Tooltip`)}>
+              <input
+                id={key}
+                type="checkbox"
+                className={`size-4 shrink-0 accent-indigo-500 ${focusClass}`}
+                checked={prefs[key]}
+                onChange={(e) => patch({ [key]: e.target.checked })}
+              />
+            </FieldTitle>
+          ))}
+          <p className="ml-6 text-xs text-slate-400">{t("matching.nativeSearchHelp")}</p>
+        </div>
+
+        {prefs.nativeSearch && (
+          <div className="flex max-w-sm flex-col gap-1">
+            <FieldTitle id="cjkDetection" label={t("matching.cjk.label")} tooltip={t("matching.cjk.tooltip")} />
+            <select
+              id="cjkDetection"
+              value={prefs.cjkDetection}
+              onChange={(e) => patch({ cjkDetection: e.target.value as MatchPreferences["cjkDetection"] })}
+              className={inputClass}
+            >
+              <option value="source">{t("matching.cjk.options.source")}</option>
+              <option value="text">{t("matching.cjk.options.text")}</option>
+            </select>
+            <span className="text-xs text-slate-400">{t("matching.cjk.help")}</span>
+          </div>
+        )}
+
+        <details
+          open={performanceOpen}
+          onToggle={(e) => setPerformanceOpen(e.currentTarget.open)}
+          className="space-y-4 border-t border-slate-700 pt-3"
+        >
+          <summary className={`cursor-pointer rounded-md py-2 font-semibold text-slate-100 hover:text-indigo-200 ${focusClass}`}>
+            {t("matching.performance.title")}
+            {performanceDirty && <span className="ml-2 inline-block text-xs font-normal text-amber-200">{t("unsaved")}</span>}
+          </summary>
+          <p className="text-xs leading-relaxed text-slate-400">{t("matching.performance.description")}</p>
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {performanceFields.map(numberField)}
+          </div>
+          <div className="space-y-3 border-t border-slate-700 pt-4">
+            <div className="flex items-start justify-between gap-4">
+              <div className="min-w-0">
+                <FieldTitle
+                  id="appleRandomPauseEnabled"
+                  label={t("matching.performance.randomPause.label")}
+                  tooltip={t("matching.performance.randomPause.tooltip")}
+                />
+                <p className="mt-1 text-xs leading-relaxed text-slate-400">{t("matching.performance.randomPause.help")}</p>
+              </div>
+              <Toggle checked={prefs.appleRandomPauseEnabled} onChange={(checked) => patch({ appleRandomPauseEnabled: checked })} />
+            </div>
+            {prefs.appleRandomPauseEnabled && (
+              <div className="grid gap-4 sm:grid-cols-2">{pauseFields.map(numberField)}</div>
+            )}
+            {rangeError && (
+              <p id="pause-range-error" role="alert" className="text-red-300">{t("matching.performance.randomPause.rangeError")}</p>
+            )}
+          </div>
+        </details>
+      </fieldset>
+
+      <div className="flex flex-wrap items-center gap-3">
         <button
           type="button"
           onClick={save}
           disabled={saving}
-          className="rounded-md bg-indigo-500 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-400 disabled:opacity-50"
+          aria-busy={saving}
+          className={`rounded-md bg-indigo-700 px-4 py-2 font-semibold text-white hover:bg-indigo-600 disabled:opacity-50 ${focusClass}`}
         >
-          {saving ? t("matching.saving") : t("matching.save")}
+          {t(saving ? "matching.saving" : "matching.save")}
         </button>
-        {saved && (
-          <span className="text-sm text-green-300">{t("matching.saved")}</span>
-        )}
+        {dirty && <span className="text-amber-200">{t("unsaved")}</span>}
+        {error !== null && <p role="alert" className="wrap-anywhere text-red-300">{t("matching.saveFailed", { error })}</p>}
+        {saved && <span role="status" className="text-green-300">{t("matching.saved")}</span>}
       </div>
+      <AliasCatalogSettings />
+    </section>
+  );
+}
+
+function NumberPreference({ field, label, tooltip, help, value, error, rangeError, onChange }: {
+  field: NumericField;
+  label: string;
+  tooltip: string;
+  help?: string;
+  value: string;
+  error?: string;
+  rangeError: boolean;
+  onChange: (value: string) => void;
+}) {
+  const { key, min, max } = field;
+  const ms = key.endsWith("Ms");
+  return (
+    <div className="flex min-w-0 flex-col gap-1">
+      <FieldTitle id={key} label={label} tooltip={tooltip} />
+      <div className="relative">
+        <input
+          id={key}
+          type="number"
+          inputMode="numeric"
+          required
+          value={value}
+          min={min}
+          max={max}
+          step={1}
+          aria-invalid={Boolean(error || rangeError)}
+          aria-describedby={error ? `${key}-error` : rangeError ? "pause-range-error" : help ? `${key}-help` : undefined}
+          onChange={(e) => onChange(e.target.value)}
+          className={`${inputClass} scroll-mt-20 aria-invalid:border-red-400 ${ms ? "pr-12" : ""}`}
+        />
+        {ms && <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-xs text-slate-400">ms</span>}
+      </div>
+      {error && <p id={`${key}-error`} className="text-red-300">{error}</p>}
+      {help && <span id={`${key}-help`} className="text-xs text-slate-400">{help}</span>}
+    </div>
+  );
+}
+
+function Toggle({ checked, onChange }: { checked: boolean; onChange: (checked: boolean) => void }) {
+  return (
+    <button
+      id="appleRandomPauseEnabled"
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      onClick={() => onChange(!checked)}
+      className={`relative h-7 w-12 shrink-0 rounded-full border transition-colors motion-reduce:transition-none ${focusClass} ${
+        checked ? "border-indigo-400 bg-indigo-500" : "border-slate-500 bg-slate-700"
+      }`}
+    >
+      <span className={`absolute left-0 top-0.5 size-5.5 rounded-full bg-white transition-transform motion-reduce:transition-none ${
+        checked ? "translate-x-5.5" : "translate-x-0.5"
+      }`} />
+    </button>
+  );
+}
+
+function FieldTitle({ id, label, tooltip, children }: {
+  id?: string;
+  label: string;
+  tooltip: string;
+  children?: ReactNode;
+}) {
+  const { t } = useTranslation("settings");
+  const [open, setOpen] = useState(false);
+  const helpId = useId();
+  return (
+    <div className="min-w-0">
+      <div className="flex items-center gap-2">
+        {children}
+        {id ? <label htmlFor={id}>{label}</label> : <h3 className="font-semibold text-slate-100">{label}</h3>}
+        <button
+          type="button"
+          aria-label={t("matching.helpFor", { label })}
+          aria-expanded={open}
+          aria-controls={helpId}
+          onClick={() => setOpen(!open)}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") setOpen(false);
+          }}
+          className={`inline-flex min-h-7 min-w-7 shrink-0 items-center justify-center rounded-full text-slate-300 hover:bg-slate-700 hover:text-indigo-200 aria-expanded:bg-slate-700 ${focusClass}`}
+        >
+          <span aria-hidden="true" className="inline-flex size-5 items-center justify-center rounded-full border border-slate-500 text-xs font-semibold">?</span>
+        </button>
+      </div>
+      <p id={helpId} hidden={!open} className="mt-1 wrap-anywhere rounded-md bg-slate-900 px-3 py-2 text-sm leading-relaxed text-slate-200">
+        {tooltip}
+      </p>
     </div>
   );
 }
 
 function AliasCatalogSettings() {
-  const { t, i18n } = useTranslation("settings");
-  const [catalog, setCatalog] = useState<ArtistAliasCatalogStatus | null>(null);
+  const { t } = useTranslation("settings");
+  const { data: catalog, setData: setCatalog, loadError, retry } = useSettingsResource(api.getArtistAliasCatalog);
+  const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [cancelledNote, setCancelledNote] = useState(false);
+  const downloading = catalog?.status === "downloading";
+  const hasCatalog = Boolean(catalog?.refreshedAt);
 
   useEffect(() => {
-    let cancelled = false;
-    api
-      .getArtistAliasCatalog()
-      .then((status) => {
-        if (!cancelled) setCatalog(status);
-      })
-      .catch((err) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : String(err));
-      });
+    if (!downloading || pending) return;
+    let active = true;
+    let timer = window.setTimeout(poll, 500);
+    async function poll() {
+      try {
+        const next = await api.getArtistAliasCatalog();
+        if (!active) return;
+        setCatalog(next);
+        setError(null);
+        if (next.status !== "downloading") return;
+      } catch (err) {
+        if (!active) return;
+        setError(errorMessage(err));
+      }
+      timer = window.setTimeout(poll, 500);
+    }
     return () => {
-      cancelled = true;
+      active = false;
+      window.clearTimeout(timer);
     };
-  }, []);
-
-  useEffect(() => {
-    if (catalog?.status !== "downloading") return;
-    const timer = window.setInterval(() => {
-      api
-        .getArtistAliasCatalog()
-        .then(setCatalog)
-        .catch((err) => setError(err instanceof Error ? err.message : String(err)));
-    }, 500);
-    return () => window.clearInterval(timer);
-  }, [catalog?.status]);
+  }, [downloading, pending, setCatalog]);
 
   async function download() {
-    if (catalog?.status === "downloading") return;
+    if (!catalog || downloading || pending) return;
+    setPending(true);
     setError(null);
     setCancelledNote(false);
-    setCatalog((prev) => ({
-      status: "downloading",
-      sources: prev?.sources ?? [],
-      groupCount: prev?.groupCount ?? 0,
-      refreshedAt: prev?.refreshedAt,
-      dumpDate: prev?.dumpDate,
-      progress: { phase: "listing", bytesReceived: 0 },
-    }));
+    setCatalog({ ...catalog, status: "downloading", error: undefined, progress: { phase: "listing", bytesReceived: 0 } });
     try {
       setCatalog(await api.downloadArtistAliasCatalog());
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setCatalog(catalog);
+      setError(errorMessage(err));
+    } finally {
+      setPending(false);
     }
   }
 
   async function cancelDownload() {
-    if (catalog?.status !== "downloading") return;
+    if (!downloading || pending) return;
+    setPending(true);
     setError(null);
     try {
       const next = await api.cancelArtistAliasCatalogDownload();
       setCatalog(next);
       setCancelledNote(true);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorMessage(err));
+    } finally {
+      setPending(false);
     }
   }
 
-  const downloading = catalog?.status === "downloading";
-  const hasCatalog = Boolean(catalog?.refreshedAt);
-  const sourceNames = {
+  const failed = !cancelledNote && (catalog?.status === "failed" || (!downloading && error !== null));
+  return (
+    <section className="space-y-3 border-t border-slate-700 pt-4">
+      <div>
+        <FieldTitle label={t("matching.aliasCatalog.title")} tooltip={t("matching.aliasCatalog.tooltip")} />
+        <p className="mt-1 text-xs leading-relaxed text-slate-400">{t("matching.aliasCatalog.description")}</p>
+      </div>
+      {loadError !== null ? (
+        <LoadError message={t("matching.aliasCatalog.loadFailed", { error: loadError })} retry={retry} />
+      ) : !catalog ? (
+        <p role="status" className="text-slate-400">{t("matching.aliasCatalog.loading")}</p>
+      ) : (
+        <>
+          {hasCatalog && <CatalogSummary catalog={catalog} />}
+          {!hasCatalog && !downloading && !failed && !cancelledNote && <p>{t("matching.aliasCatalog.idleNever")}</p>}
+          {failed && (
+            <p role="alert" className="wrap-anywhere text-red-300">
+              {t(hasCatalog ? "matching.aliasCatalog.failed" : "matching.aliasCatalog.firstFailed")} {error ?? catalog.error}
+            </p>
+          )}
+          {cancelledNote && !downloading && <p role="status" className="text-slate-400">{t("matching.aliasCatalog.cancelled")}</p>}
+          {downloading && <CatalogProgress catalog={catalog} />}
+          {downloading && error && <p role="alert" className="wrap-anywhere text-red-300">{error}</p>}
+          <button
+            type="button"
+            onClick={downloading ? cancelDownload : download}
+            disabled={pending}
+            className={secondaryClass}
+          >
+            {downloading ? t("matching.aliasCatalog.cancel") : t(hasCatalog ? "matching.aliasCatalog.redownload" : "matching.aliasCatalog.download")}
+          </button>
+        </>
+      )}
+    </section>
+  );
+}
+
+function useSourceNames() {
+  const { t } = useTranslation("settings");
+  return {
     musicbrainz: t("matching.aliasCatalog.sources.musicbrainz"),
     vocadb: t("matching.aliasCatalog.sources.vocadb"),
     utaitedb: t("matching.aliasCatalog.sources.utaitedb"),
     touhoudb: t("matching.aliasCatalog.sources.touhoudb"),
   };
-  const sourceLabel = formatCatalogSources(catalog, sourceNames);
-  const downloadedAtLabel = catalog?.refreshedAt
-    ? new Date(catalog.refreshedAt).toLocaleString(i18n.language)
-    : "";
-  const dumpDateLabel = catalog?.dumpDate ? formatDumpDate(catalog.dumpDate, i18n.language) : "";
-  const progress = catalog?.progress;
-  const progressPercent = typeof progress?.percent === "number" ? progress.percent : undefined;
+}
+
+function CatalogSummary({ catalog }: { catalog: ArtistAliasCatalogStatus }) {
+  const { t, i18n } = useTranslation("settings");
+  const sourceNames: Record<string, string> = useSourceNames();
+  const ids = catalog.sources.length ? catalog.sources.map((source) => source.id) : Object.keys(sourceNames);
+  const sources = ids.map((id) => {
+    const name = sourceNames[id] ?? id;
+    const count = catalog.sourceCounts?.[id];
+    return typeof count === "number" ? `${name} ${count}` : name;
+  }).join(" · ");
+  return (
+    <div className="space-y-1">
+      {catalog.refreshedAt && <p>{t("matching.aliasCatalog.downloadedAt", { date: new Date(catalog.refreshedAt).toLocaleString(i18n.language) })}</p>}
+      {catalog.dumpDate && <p>{t("matching.aliasCatalog.dumpDate", { date: formatDumpDate(catalog.dumpDate, i18n.language) })}</p>}
+      <p>{t("matching.aliasCatalog.idleReady", { count: catalog.groupCount, sources })}</p>
+    </div>
+  );
+}
+
+function CatalogProgress({ catalog }: { catalog: ArtistAliasCatalogStatus }) {
+  const { t } = useTranslation("settings");
+  const sourceNames = useSourceNames();
+  const progress = catalog.progress;
+  const progressPercent = progress?.percent;
   let progressLabel = t("matching.aliasCatalog.downloading");
   if (progress?.phase === "listing") progressLabel = t("matching.aliasCatalog.listing");
   else if (progress?.phase === "compiling") progressLabel = t("matching.aliasCatalog.compiling");
@@ -456,112 +540,33 @@ function AliasCatalogSettings() {
     typeof progressPercent === "number" ? t("matching.aliasCatalog.progressPercent", { percent: progressPercent }) : "",
     progressSpeed,
     progressEta,
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  ].filter(Boolean).join(" · ");
 
   return (
-    <section className="space-y-3 border-t border-slate-700 pt-4">
-      <div>
-        <FieldTitle tooltip={t("matching.aliasCatalog.tooltip")}>
-          <h3 className="text-sm font-semibold text-slate-100">
-            {t("matching.aliasCatalog.title")}
-          </h3>
-        </FieldTitle>
-        <p className="mt-1 text-xs leading-relaxed text-slate-500">
-          {t("matching.aliasCatalog.description")}
-        </p>
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+        <p>{progressLabel}</p>
+        {progressStats && <p className="tabular-nums text-slate-400">{progressStats}</p>}
       </div>
-      {hasCatalog && (
-        <div className="space-y-1 text-sm text-slate-300">
-          <p>{t("matching.aliasCatalog.downloadedAt", { date: downloadedAtLabel })}</p>
-          {dumpDateLabel ? <p>{t("matching.aliasCatalog.dumpDate", { date: dumpDateLabel })}</p> : null}
-          <p>
-            {t("matching.aliasCatalog.idleReady", {
-              count: catalog?.groupCount ?? 0,
-              sources: sourceLabel,
-            })}
-          </p>
-        </div>
-      )}
-      {!hasCatalog && !downloading && (
-        <p className="text-sm text-slate-300">{t("matching.aliasCatalog.idleNever")}</p>
-      )}
-      {catalog?.status === "failed" && (
-        <p className="text-sm text-amber-200">{t("matching.aliasCatalog.failed")}</p>
-      )}
-      {cancelledNote && !downloading && (
-        <p className="text-sm text-slate-400">{t("matching.aliasCatalog.cancelled")}</p>
-      )}
-      {downloading && (
-        <div className="space-y-2">
-          <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-sm text-slate-300">
-            <p>{progressLabel}</p>
-            {progressStats ? <p className="tabular-nums text-slate-400">{progressStats}</p> : null}
-          </div>
+      <div
+        className="h-2 w-full overflow-hidden rounded-full bg-slate-900"
+        role="progressbar"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={progressPercent}
+        aria-label={[progressLabel, progressStats].filter(Boolean).join(" ")}
+      >
+        {typeof progressPercent === "number" ? (
           <div
-            className="h-2 w-full overflow-hidden rounded-full bg-slate-700"
-            role="progressbar"
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={progressPercent}
-            aria-label={[progressLabel, progressStats].filter(Boolean).join(" ")}
-          >
-            {typeof progressPercent === "number" ? (
-              <div
-                className="h-full bg-indigo-500 transition-all"
-                style={{ width: `${Math.max(2, progressPercent)}%` }}
-              />
-            ) : (
-              <div className="h-full w-1/3 animate-pulse bg-indigo-500/80" />
-            )}
-          </div>
-        </div>
-      )}
-      {(error || catalog?.error) && (
-        <p className="text-xs text-red-200">{error ?? catalog?.error}</p>
-      )}
-      <div className="flex flex-wrap gap-2">
-        {downloading ? (
-          <button
-            type="button"
-            onClick={() => void cancelDownload()}
-            className="rounded-md border border-slate-600 bg-slate-900 px-4 py-2 text-sm font-semibold text-slate-100 hover:border-red-400"
-          >
-            {t("matching.aliasCatalog.cancel")}
-          </button>
+            className="h-full bg-indigo-400 transition-[width] motion-reduce:transition-none"
+            style={{ width: `${Math.max(2, progressPercent)}%` }}
+          />
         ) : (
-          <button
-            type="button"
-            onClick={() => void download()}
-            className="rounded-md border border-slate-600 bg-slate-900 px-4 py-2 text-sm font-semibold text-slate-100 hover:border-indigo-400"
-          >
-            {hasCatalog ? t("matching.aliasCatalog.redownload") : t("matching.aliasCatalog.download")}
-          </button>
+          <div className="h-full w-1/3 bg-indigo-400 motion-safe:animate-pulse motion-reduce:animate-none motion-reduce:transition-none" />
         )}
       </div>
-    </section>
+    </div>
   );
-}
-
-function formatCatalogSources(
-  catalog: ArtistAliasCatalogStatus | null,
-  labels: Record<string, string>,
-): string {
-  const fallback = ["musicbrainz", "vocadb", "utaitedb", "touhoudb"]
-    .map((id) => labels[id] ?? id)
-    .join(", ");
-  if (!catalog) return fallback;
-  const ids = catalog.sources.length
-    ? catalog.sources.map((source) => source.id)
-    : ["musicbrainz", "vocadb", "utaitedb", "touhoudb"];
-  return ids
-    .map((id) => {
-      const name = labels[id] ?? id;
-      const count = catalog.sourceCounts?.[id];
-      return typeof count === "number" ? `${name} ${count}` : name;
-    })
-    .join(" · ");
 }
 
 function formatBytes(bytes: number, referenceBytes = bytes): string {
@@ -601,113 +606,4 @@ function formatDumpDate(isoDate: string, locale: string): string {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/u.exec(isoDate);
   if (!match) return isoDate;
   return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3])).toLocaleDateString(locale);
-}
-
-function NumberPreference({
-  label,
-  tooltip,
-  help,
-  value,
-  min,
-  max,
-  step = 1,
-  unit,
-  onChange,
-}: {
-  label: string;
-  tooltip: string;
-  help?: string;
-  value: number;
-  min: number;
-  max: number;
-  step?: number;
-  unit?: string;
-  onChange: (value: number) => void;
-}) {
-  return (
-    <label className="flex min-w-0 flex-col gap-1 text-sm text-slate-300">
-      <FieldTitle tooltip={tooltip}>{label}</FieldTitle>
-      <span className="flex min-w-0 items-center rounded-md border border-slate-600 bg-slate-900 focus-within:border-indigo-500">
-        <input
-          type="number"
-          inputMode="numeric"
-          value={value}
-          min={min}
-          max={max}
-          step={step}
-          onChange={(event) => onChange(Number(event.target.value))}
-          className="min-w-0 flex-1 bg-transparent px-3 py-2 text-slate-100 outline-none"
-        />
-        {unit && (
-          <span className="border-l border-slate-700 px-3 text-xs text-slate-500">
-            {unit}
-          </span>
-        )}
-      </span>
-      {help && <span className="text-xs text-slate-500">{help}</span>}
-    </label>
-  );
-}
-
-function Toggle({
-  checked,
-  label,
-  onChange,
-}: {
-  checked: boolean;
-  label: string;
-  onChange: (checked: boolean) => void;
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      onClick={() => onChange(!checked)}
-      className={`relative h-6 w-11 flex-shrink-0 rounded-full border transition ${
-        checked
-          ? "border-indigo-400 bg-indigo-500"
-          : "border-slate-600 bg-slate-700"
-      }`}
-    >
-      <span
-        className={`absolute left-0 top-0.5 h-4.5 w-4.5 rounded-full bg-white shadow transition-transform ${
-          checked ? "translate-x-5" : "translate-x-0.5"
-        }`}
-      />
-    </button>
-  );
-}
-
-function FieldTitle({
-  children,
-  tooltip,
-}: {
-  children: ReactNode;
-  tooltip: string;
-}) {
-  return (
-    <span className="inline-flex min-w-0 items-center gap-1.5">
-      <span className="min-w-0">{children}</span>
-      <HelpTooltip text={tooltip} />
-    </span>
-  );
-}
-
-function HelpTooltip({ text }: { text: string }) {
-  return (
-    <span className="group relative inline-flex flex-shrink-0 align-middle">
-      <span
-        tabIndex={0}
-        aria-label={text}
-        className="inline-flex h-4 w-4 items-center justify-center rounded-full border border-slate-500 text-[10px] font-bold leading-none text-slate-300 outline-none transition hover:border-indigo-400 hover:text-indigo-200 focus:border-indigo-400 focus:text-indigo-200"
-      >
-        ?
-      </span>
-      <span className="pointer-events-none absolute left-1/2 top-6 z-30 hidden w-72 max-w-[calc(100vw-3rem)] -translate-x-1/2 rounded-md border border-slate-600 bg-slate-950 px-3 py-2 text-left text-xs font-normal leading-relaxed text-slate-200 shadow-xl group-hover:block group-focus-within:block">
-        {text}
-      </span>
-    </span>
-  );
 }

@@ -2,6 +2,7 @@ import {
   type FormEvent,
   type RefObject,
   useEffect,
+  useEffectEvent,
   useId,
   useReducer,
   useRef,
@@ -24,11 +25,62 @@ interface CreateApplePlaylistDialogProps {
 }
 
 const FOCUSABLE_SELECTOR = [
-  "button:not([disabled])",
-  "input:not([disabled])",
-  "textarea:not([disabled])",
+  "button:enabled",
+  "input:enabled",
+  "textarea:enabled",
+  "a[href]",
+  "summary",
   "[tabindex]:not([tabindex='-1'])",
 ].join(",");
+
+export function useDialogFocus(
+  initialFocusRef: RefObject<HTMLElement | null>,
+  returnFocusRef: RefObject<HTMLElement | null>,
+  onDismiss: () => void,
+) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const dismiss = useEffectEvent(onDismiss);
+
+  useEffect(() => {
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    initialFocusRef.current?.focus();
+
+    function handleKeyDown(event: KeyboardEvent) {
+      const dialog = dialogRef.current;
+      if (!dialog || event.defaultPrevented || event.isComposing) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        dismiss();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const controls = dialog.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR);
+      const first = controls[0];
+      const last = controls[controls.length - 1];
+      const active = document.activeElement;
+      if (!first || !dialog.contains(active) || active === dialog || active === (event.shiftKey ? first : last)) {
+        event.preventDefault();
+        ((event.shiftKey ? last : first) ?? dialog).focus();
+      }
+    }
+
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+      document.body.style.overflow = previousOverflow;
+      const trigger = returnFocusRef.current;
+      if (trigger?.isConnected && !trigger.matches(":disabled")) {
+        trigger.focus();
+      } else {
+        // Marking a matched row as no match removes it from the current tab.
+        document.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus();
+      }
+    };
+  }, [initialFocusRef, returnFocusRef]);
+
+  return dialogRef;
+}
 
 export default function CreateApplePlaylistDialog({
   source,
@@ -47,54 +99,22 @@ export default function CreateApplePlaylistDialog({
   const descriptionId = useId();
   const nameErrorId = useId();
   const submitErrorId = useId();
-  const dialogRef = useRef<HTMLDivElement>(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
+  const dialogRef = useDialogFocus(nameInputRef, returnFocusRef, cancel);
   const submitInFlightRef = useRef(false);
   const nameInvalid =
     state.nameTouched && !isApplePlaylistNameValid(state.draft.name);
 
   useEffect(() => {
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    nameInputRef.current?.focus();
     nameInputRef.current?.select();
+  }, []);
 
-    return () => {
-      document.body.style.overflow = previousOverflow;
-      returnFocusRef.current?.focus();
-    };
-  }, [returnFocusRef]);
+  useEffect(() => {
+    if (state.error) nameInputRef.current?.focus();
+  }, [state.error]);
 
   function cancel() {
     if (!state.submitting) onCancel();
-  }
-
-  function handleKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
-    if (event.key === "Escape" && !state.submitting) {
-      event.preventDefault();
-      onCancel();
-      return;
-    }
-    if (event.key !== "Tab") return;
-
-    const focusable = Array.from(
-      dialogRef.current?.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR) ?? [],
-    );
-    if (focusable.length === 0) {
-      event.preventDefault();
-      dialogRef.current?.focus();
-      return;
-    }
-
-    const first = focusable[0];
-    const last = focusable[focusable.length - 1];
-    if (event.shiftKey && document.activeElement === first) {
-      event.preventDefault();
-      last.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
-      event.preventDefault();
-      first.focus();
-    }
   }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -105,6 +125,7 @@ export default function CreateApplePlaylistDialog({
     }
 
     submitInFlightRef.current = true;
+    dialogRef.current?.focus();
     dispatch({ type: "submit_started" });
     try {
       await onConfirm({
@@ -137,10 +158,9 @@ export default function CreateApplePlaylistDialog({
         aria-describedby={state.error ? submitErrorId : undefined}
         aria-busy={state.submitting}
         tabIndex={-1}
-        onKeyDown={handleKeyDown}
-        className="w-full max-w-lg overflow-hidden rounded-lg border border-slate-600 bg-slate-900 shadow-2xl shadow-black/50"
+        className="flex max-h-[calc(100dvh-2rem)] w-full max-w-lg flex-col overflow-hidden rounded-lg border border-slate-600 bg-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
       >
-        <div className="flex items-center justify-between border-b border-slate-700 px-5 py-4">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-700 px-4 py-3 sm:px-5 sm:py-4">
           <h2 id={titleId} className="text-lg font-semibold text-white">
             {t("createDialog.title")}
           </h2>
@@ -148,7 +168,7 @@ export default function CreateApplePlaylistDialog({
             type="button"
             onClick={cancel}
             disabled={state.submitting}
-            className="flex h-8 w-8 items-center justify-center rounded-md text-xl text-slate-400 transition-colors hover:bg-slate-800 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 disabled:cursor-not-allowed disabled:opacity-40"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-xl text-slate-400 transition-colors motion-reduce:transition-none hover:bg-slate-800 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 disabled:cursor-not-allowed disabled:opacity-40"
             aria-label={t("createDialog.close")}
             title={t("createDialog.close")}
           >
@@ -156,8 +176,17 @@ export default function CreateApplePlaylistDialog({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit}>
-          <div className="max-h-[calc(100vh-11rem)] space-y-5 overflow-y-auto px-5 py-5">
+        <form onSubmit={handleSubmit} className="flex min-h-0 flex-col">
+          <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4 sm:px-5 sm:py-5">
+            {state.error && (
+              <div
+                id={submitErrorId}
+                role="alert"
+                className="rounded-md border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm wrap-anywhere text-red-200"
+              >
+                {t("createDialog.failure", { error: state.error })}
+              </div>
+            )}
             <div>
               <label
                 htmlFor={nameId}
@@ -169,6 +198,8 @@ export default function CreateApplePlaylistDialog({
                 ref={nameInputRef}
                 id={nameId}
                 type="text"
+                required
+                aria-required="true"
                 value={state.draft.name}
                 onChange={(event) =>
                   dispatch({ type: "name_changed", value: event.target.value })
@@ -176,15 +207,13 @@ export default function CreateApplePlaylistDialog({
                 onBlur={() => dispatch({ type: "name_blurred" })}
                 disabled={state.submitting}
                 aria-invalid={nameInvalid}
-                aria-describedby={nameInvalid ? nameErrorId : undefined}
-                className={`w-full rounded-md border bg-slate-950 px-3 py-2 text-sm text-white outline-none transition-colors placeholder:text-slate-600 focus:ring-2 disabled:cursor-not-allowed disabled:opacity-60 ${
-                  nameInvalid
-                    ? "border-red-500/70 focus:border-red-400 focus:ring-red-500/30"
-                    : "border-slate-600 focus:border-indigo-400 focus:ring-indigo-500/30"
+                aria-describedby={nameInvalid ? nameErrorId : state.error ? submitErrorId : undefined}
+                className={`w-full rounded-md border bg-slate-950 px-3 py-2 text-base text-white transition-colors placeholder:text-slate-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 disabled:cursor-not-allowed disabled:opacity-60 motion-reduce:transition-none sm:text-sm ${
+                  nameInvalid ? "border-red-400" : "border-slate-600 focus:border-indigo-400"
                 }`}
               />
               {nameInvalid && (
-                <p id={nameErrorId} className="mt-1.5 text-sm text-red-300">
+                <p id={nameErrorId} role="alert" className="mt-1.5 text-sm text-red-300">
                   {t("createDialog.nameRequired")}
                 </p>
               )}
@@ -208,34 +237,24 @@ export default function CreateApplePlaylistDialog({
                   })
                 }
                 disabled={state.submitting}
-                className="w-full resize-y rounded-md border border-slate-600 bg-slate-950 px-3 py-2 text-sm leading-6 text-white outline-none transition-colors placeholder:text-slate-600 focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/30 disabled:cursor-not-allowed disabled:opacity-60"
+                className="w-full resize-y rounded-md border border-slate-600 bg-slate-950 px-3 py-2 text-base leading-6 text-white transition-colors placeholder:text-slate-400 focus:border-indigo-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 disabled:cursor-not-allowed disabled:opacity-60 motion-reduce:transition-none sm:text-sm"
               />
             </div>
-
-            {state.error && (
-              <div
-                id={submitErrorId}
-                role="alert"
-                className="rounded-md border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-200"
-              >
-                {t("createDialog.failure", { error: state.error })}
-              </div>
-            )}
           </div>
 
-          <div className="flex flex-col-reverse gap-2 border-t border-slate-700 bg-slate-900 px-5 py-4 sm:flex-row sm:justify-end">
+          <div className="flex shrink-0 flex-wrap justify-end gap-2 border-t border-slate-700 bg-slate-900 px-4 py-3 sm:px-5 sm:py-4">
             <button
               type="button"
               onClick={cancel}
               disabled={state.submitting}
-              className="rounded-md border border-slate-600 bg-slate-800 px-4 py-2 text-sm font-semibold text-slate-100 transition-colors hover:bg-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 disabled:cursor-not-allowed disabled:opacity-50"
+              className="rounded-md border border-slate-600 bg-slate-800 px-3 py-2 text-sm font-semibold text-slate-100 transition-colors motion-reduce:transition-none hover:bg-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {t("createDialog.cancel")}
             </button>
             <button
               type="submit"
               disabled={!canSubmitApplePlaylist(state)}
-              className="rounded-md bg-indigo-500 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-indigo-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-300 disabled:cursor-not-allowed disabled:opacity-50"
+              className="rounded-md bg-indigo-700 px-3 py-2 text-sm font-semibold text-white transition-colors motion-reduce:transition-none hover:bg-indigo-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {state.submitting
                 ? t("createDialog.creating")

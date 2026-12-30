@@ -22,6 +22,8 @@ export default function MatchScopeAction({
 }: Props) {
   const { t } = useTranslation("match");
   const [open, setOpen] = useState(false);
+  const [focusedOption, setFocusedOption] = useState(scope);
+  const currentScopeText = t(`retry.scopes.${scope}`, { count: counts[scope] });
   const optionsId = useId();
   const trigger = useRef<HTMLButtonElement>(null);
   const options = useRef<HTMLDivElement>(null);
@@ -35,9 +37,9 @@ export default function MatchScopeAction({
   }, [open]);
 
   return (
-    <div className="flex rounded-md border border-slate-600 bg-slate-900 shadow-sm shadow-slate-950/30">
+    <div className="flex w-full rounded-md border border-slate-600 bg-slate-900 tabular-nums sm:w-auto">
       <div
-        className="relative"
+        className="relative min-w-0 flex-1 sm:flex-none"
         onBlur={(event) => {
           if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOpen(false);
         }}
@@ -61,14 +63,16 @@ export default function MatchScopeAction({
           type="button"
           onClick={() => setOpen((value) => !value)}
           disabled={disabled}
-          className="flex min-w-36 items-center justify-between gap-2 rounded-l-md bg-slate-900 px-3 py-2 text-sm font-medium text-slate-100 outline-none transition-colors hover:bg-slate-800 focus-visible:ring-2 focus-visible:ring-indigo-400/70 disabled:cursor-not-allowed disabled:opacity-50"
-          aria-label={scopeLabel}
+          className="flex h-full w-full items-center justify-between gap-1 rounded-l-md bg-slate-900 px-2 py-2 text-left text-sm font-medium text-slate-100 transition-colors hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none sm:min-w-36 sm:gap-2 sm:px-3"
+          aria-label={`${scopeLabel}: ${currentScopeText}`}
           aria-haspopup="listbox"
           aria-expanded={open}
           aria-controls={optionsId}
         >
-          <span className="truncate">{t(`retry.scopes.${scope}`, { count: counts[scope] })}</span>
-          <span className={`text-xs text-slate-400 transition-transform ${open ? "rotate-180" : ""}`} aria-hidden="true">▾</span>
+          <span className="wrap-anywhere">{currentScopeText}</span>
+          <svg viewBox="0 0 16 16" className={`size-4 shrink-0 text-slate-400 transition-transform motion-reduce:transition-none ${open ? "rotate-180" : ""}`} aria-hidden="true">
+            <path d="m4 6 4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.5" />
+          </svg>
         </button>
         {open && (
           <div
@@ -76,7 +80,7 @@ export default function MatchScopeAction({
             id={optionsId}
             role="listbox"
             aria-label={scopeLabel}
-            className="absolute left-0 z-30 mt-1 w-52 overflow-hidden rounded-md border border-slate-600 bg-slate-900 py-1 shadow-xl shadow-slate-950/50"
+            className="absolute left-0 z-30 mt-1 max-h-60 w-56 max-w-[calc(100vw-2rem)] overflow-y-auto rounded-md border border-slate-600 bg-slate-900 py-1"
           >
             {MATCH_SCOPES.map((option) => (
               <button
@@ -84,10 +88,12 @@ export default function MatchScopeAction({
                 type="button"
                 role="option"
                 aria-selected={scope === option}
+                tabIndex={option === focusedOption ? 0 : -1}
+                onFocus={() => setFocusedOption(option)}
                 onClick={() => { onScopeChange(option); setOpen(false); trigger.current?.focus(); }}
-                className={`flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-sm transition-colors ${scope === option ? "bg-indigo-500/15 text-indigo-100" : "text-slate-200 hover:bg-slate-800 hover:text-white"}`}
+                className={`flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 focus-visible:ring-inset motion-reduce:transition-none ${scope === option ? "bg-indigo-500/15 text-indigo-100" : "text-slate-200 hover:bg-slate-800 hover:text-white"}`}
               >
-                <span className="truncate">{t(`retry.scopes.${option}`, { count: counts[option] })}</span>
+                <span>{t(`retry.scopes.${option}`, { count: counts[option] })}</span>
                 {scope === option && <span className="text-indigo-300" aria-hidden="true">✓</span>}
               </button>
             ))}
@@ -98,7 +104,7 @@ export default function MatchScopeAction({
         type="button"
         onClick={() => { setOpen(false); onAction(); }}
         disabled={disabled || actionDisabled || counts[scope] === 0}
-        className={`rounded-r-md border-l border-slate-600 px-4 py-2 text-sm font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${tone === "agent" ? "bg-violet-600 text-white hover:bg-violet-500" : "bg-slate-700 text-slate-100 hover:bg-slate-600"}`}
+        className={`max-w-[54%] rounded-r-md border-l border-slate-600 px-2 py-2 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none sm:max-w-none sm:px-4 ${tone === "agent" ? "bg-violet-600 text-white hover:bg-violet-700" : "bg-slate-700 text-slate-100 hover:bg-slate-600"}`}
         title={title}
       >
         {actionLabel}

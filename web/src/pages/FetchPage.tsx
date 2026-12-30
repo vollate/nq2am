@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router";
 import { api, detectProvider } from "../api";
@@ -8,7 +8,29 @@ import type { PortablePlaylistFile } from "../types";
 
 const DRAFT_KEY = "nq2am.fetchUrl";
 
+function playlistProvider(value: string) {
+  if (!/^https?:\/\/\S+$/i.test(value)) return null;
+  try {
+    const { hostname, pathname } = new URL(value);
+    // Only identify the source from its own domain, not a URL in a query string.
+    if (/(^|\.)qq\.com$/.test(hostname) && pathname.startsWith("/n/ryqq")) return "qq";
+    return /(^|\.)(y\.qq\.com|music\.163\.com|163cn\.tv)$/.test(hostname)
+      ? detectProvider(hostname)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function extractShareUrl(text: string) {
+  const links = text.match(/https?:\/\/[^\s<>"“”【】「」《》，。！？；（）]+/gi);
+  if (links?.length !== 1) return null;
+  const link = links[0].replace(/[.,!;:)'\]]+$/, "");
+  return playlistProvider(link) ? link : null;
+}
+
 export default function FetchPage() {
+  const inputId = useId();
   const [url, setUrl] = useState(() =>
     typeof localStorage !== "undefined"
       ? (localStorage.getItem(DRAFT_KEY) ?? "")
@@ -17,14 +39,17 @@ export default function FetchPage() {
   const [loading, setLoading] = useState(false);
   const [importing, setImporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
   const navigate = useNavigate();
   const { refresh, setActiveKey } = useTasks();
   const { t } = useTranslation("fetch");
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const detected = useMemo(() => detectProvider(url.trim()), [url]);
+  const detected = playlistProvider(url.trim());
+  const busy = loading || importing;
 
   function updateUrl(next: string) {
+    setError(null);
     setUrl(next);
     // Persist the draft so navigating away (e.g. to Settings) never loses it.
     if (next) {
@@ -37,14 +62,21 @@ export default function FetchPage() {
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     const trimmed = url.trim();
-    if (!trimmed) return;
+    if (busy || !trimmed) return;
+    setImportError(null);
+    if (!/^https?:\/\//i.test(trimmed)) {
+      setError(t("invalidUrl"));
+      return;
+    }
     setError(null);
     setLoading(true);
     try {
       const { key } = await api.normalize(trimmed, detected ?? undefined);
       setActiveKey(key);
       await refresh();
-      localStorage.removeItem(DRAFT_KEY);
+      if (localStorage.getItem(DRAFT_KEY) === trimmed) {
+        localStorage.removeItem(DRAFT_KEY);
+      }
       navigate(`/playlist/${encodeURIComponent(key)}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -57,9 +89,10 @@ export default function FetchPage() {
     const file = e.target.files?.[0];
     // Reset so selecting the same file again still fires onChange.
     e.target.value = "";
-    if (!file) return;
+    if (!file || busy) return;
 
     setError(null);
+    setImportError(null);
     setImporting(true);
     try {
       const text = await file.text();
@@ -75,31 +108,41 @@ export default function FetchPage() {
       await refresh();
       navigate(`/playlist/${encodeURIComponent(key)}`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setImportError(err instanceof Error ? err.message : String(err));
     } finally {
       setImporting(false);
     }
   }
-
-  const busy = loading || importing;
 
   return (
     <div className="mx-auto flex max-w-2xl flex-col items-center pt-16">
       <h1 className="text-3xl font-semibold tracking-tight text-white">
         {t("title")}
       </h1>
-      <p className="mt-2 text-center text-sm text-slate-400">
+      <label htmlFor={inputId} className="mt-2 text-center text-sm text-slate-400">
         {t("subtitle")}
-      </p>
+      </label>
 
       <form onSubmit={handleSubmit} className="mt-8 w-full">
         <div className="relative">
           <input
+            id={inputId}
             type="url"
             value={url}
+            readOnly={busy}
+            aria-invalid={Boolean(error)}
+            aria-describedby={error ? `${inputId}-error` : undefined}
+            onPaste={(e) => {
+              if (busy) return;
+              const link = extractShareUrl(e.clipboardData.getData("text/plain"));
+              if (link) {
+                e.preventDefault();
+                updateUrl(link);
+              }
+            }}
             onChange={(e) => updateUrl(e.target.value)}
             placeholder={t("placeholder")}
-            className="w-full rounded-lg border border-slate-700 bg-slate-800 px-4 py-3 pr-28 text-base text-slate-100 placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+            className={`w-full rounded-lg border border-slate-700 bg-slate-800 px-4 py-3 ${detected ? "pr-28" : ""} text-base text-slate-100 placeholder:text-slate-400 focus:border-indigo-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400`}
             autoFocus
           />
           {detected && (
@@ -110,7 +153,7 @@ export default function FetchPage() {
         </div>
 
         {error && (
-          <div className="mt-3 rounded-md border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-200">
+          <div id={`${inputId}-error`} role="alert" className="mt-3 rounded-md border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm wrap-anywhere text-red-200">
             {error}
           </div>
         )}
@@ -118,7 +161,7 @@ export default function FetchPage() {
         <button
           type="submit"
           disabled={busy || !url.trim()}
-          className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-lg bg-indigo-500 px-4 py-3 text-sm font-semibold text-white shadow-sm hover:bg-indigo-400 disabled:opacity-50"
+          className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-lg bg-indigo-700 px-4 py-3 text-sm font-semibold text-white hover:bg-indigo-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 disabled:opacity-50"
         >
           {loading ? (
             <>
@@ -131,7 +174,7 @@ export default function FetchPage() {
         </button>
       </form>
 
-      <div className="mt-6 flex w-full items-center gap-3 text-xs text-slate-500">
+      <div className="mt-6 flex w-full items-center gap-3 text-xs text-slate-400">
         <span className="h-px flex-1 bg-slate-700" />
         {t("or")}
         <span className="h-px flex-1 bg-slate-700" />
@@ -148,8 +191,9 @@ export default function FetchPage() {
         <button
           type="button"
           onClick={() => fileInputRef.current?.click()}
+          aria-describedby={importError ? `${inputId}-import-error` : undefined}
           disabled={busy}
-          className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-slate-600 bg-slate-800 px-4 py-3 text-sm font-semibold text-slate-100 hover:bg-slate-700 disabled:opacity-50"
+          className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-slate-600 bg-slate-800 px-4 py-3 text-sm font-semibold text-slate-100 hover:bg-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 disabled:opacity-50"
         >
           {importing ? (
             <>
@@ -163,7 +207,12 @@ export default function FetchPage() {
             </>
           )}
         </button>
-        <p className="mt-2 text-center text-xs text-slate-500">
+        {importError && (
+          <div id={`${inputId}-import-error`} role="alert" className="mt-3 rounded-md border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm wrap-anywhere text-red-200">
+            {importError}
+          </div>
+        )}
+        <p className="mt-2 text-center text-xs text-slate-400">
           {t("importHelp")}
         </p>
       </div>
@@ -195,7 +244,7 @@ function toPortableFile(parsed: unknown): PortablePlaylistFile {
 function Spinner() {
   return (
     <svg
-      className="h-4 w-4 animate-spin text-white"
+      className="h-4 w-4 text-white motion-safe:animate-spin motion-reduce:animate-none"
       viewBox="0 0 24 24"
       fill="none"
       aria-hidden="true"

@@ -4,7 +4,9 @@
     "fetch": "获取",
     "tasks": "任务",
     "settings": "设置",
-    "resume": "继续"
+    "resume": "继续",
+    "resumeTitle": "继续处理：{{name}}",
+    "playlistFallback": "未命名歌单"
   },
   "provider": {
     "qq": "QQ 音乐",
@@ -12,6 +14,8 @@
     "apple": "Apple Music"
   },
   "status": {
+    "provider": "{{provider}}：{{status}}",
+    "unknown": "连接状态未知",
     "connected": "已连接",
     "disconnected": "未连接"
   },

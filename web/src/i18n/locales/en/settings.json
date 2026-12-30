@@ -1,23 +1,32 @@
 {
   "title": "Settings",
+  "unsaved": "Unsaved changes",
   "agent": {
     "title": "Agent matching",
+    "loading": "Loading Agent settings…",
+    "loadFailed": "Could not load Agent settings: {{error}}",
     "provider": "Provider",
-    "codex": "Local Codex CLI (ChatGPT OAuth, default)",
+    "codex": "Local Codex CLI (default)",
     "compatible": "OpenAI-compatible API",
-    "codexLogin": "On the machine running nq2am, run codex login in a terminal using the official Codex CLI and choose Sign in with ChatGPT. Run codex login status to check your sign-in status. This page does not accept passwords or tokens.",
+    "codexLogin": "On the machine running nq2am, run codex login in a terminal using the official Codex CLI. Choose Sign in with ChatGPT (OAuth). Run codex login status to check your sign-in status. This page does not accept passwords or tokens.",
     "codexModel": "You can enter another model supported by your local Codex CLI. Changes take effect only after you click Save.",
     "codexUsage": "Tests and Agent matching use your ChatGPT subscription quota. Matching sends track metadata to OpenAI. No API key is required, and failures never fall back to the API.",
-    "codexClear": "Saving Codex settings will delete the compatible API key stored by this app.",
+    "codexClear": "Saving Codex settings will delete the API key saved for {{url}}.",
     "warning": "Local single-user use only. The key is stored as local plaintext in the server data directory's agent-settings.json (0600 permissions), never returned or stored in browser storage. Requires OpenAI-compatible Chat Completions tool calling.",
     "baseUrl": "Base URL (HTTPS or loopback HTTP)",
+    "invalidUrl": "Enter an HTTPS URL or a loopback HTTP URL without credentials, a query string, or a fragment.",
     "model": "Model (required)",
+    "modelRequired": "Enter a model name.",
     "apiKey": "API Key",
-    "keySaved": "Leave blank to keep the saved key for this service",
-    "keyOptional": "Optional for keyless local services",
+    "keySaved": "Leave blank to use saved key",
+    "keyService": "The saved key is for {{url}}. Clearing it removes that key, even if you change the Base URL.",
+    "keyOptional": "Optional for keyless services",
     "save": "Save",
+    "saving": "Saving…",
     "clear": "Clear saved key",
+    "clearing": "Clearing…",
     "test": "Test connection",
+    "testing": "Testing…",
     "testHint": "Tests use the current form without saving. Ordinary matching never calls the LLM.",
     "billing": "Leaving the key blank keeps and uses the saved key only for the same Base URL. Tests and manual Agent matching may incur charges.",
     "saved": "Agent settings saved",
@@ -43,10 +52,16 @@
     }
   },
   "connection": {
+    "checking": "Checking…",
+    "unknown": "Status unknown",
+    "failed": "Could not check account connections: {{error}}",
     "connected": "Connected",
     "notConnected": "Not connected"
   },
   "buttons": {
+    "retry": "Retry",
+    "logInProvider": "Log in to {{name}}",
+    "logOutProvider": "Log out of {{name}}",
     "loggingOut": "Logging out…",
     "openingBrowser": "Opening browser…",
     "logOut": "Log out",
@@ -57,6 +72,9 @@
     "scoringVersion": "Scoring model v{{version}}",
     "description": "nq2am retrieves candidates with a bounded query cascade, resolves duplicate releases into recordings, and auto-selects only decisive recording groups. Decision thresholds are locked to the current scoring model; plausible results go to Ambiguous, and retrieved candidates below the review threshold go to Score rejected.",
     "loading": "Loading matching preferences…",
+    "loadFailed": "Could not load matching preferences: {{error}}",
+    "saveFailed": "Could not save preferences: {{error}}",
+    "helpFor": "Help for {{label}}",
     "threshold": {
       "label": "Automatic match threshold:",
       "help": "Higher is safer but sends more plausible recordings to review.",
@@ -98,7 +116,7 @@
     "cjk": {
       "label": "Region detection for CJK tracks",
       "options": {
-        "source": "By source (NetEase/QQ → China)",
+        "source": "By source (NetEase/QQ → CN)",
         "text": "By text (kanji → Japan)"
       },
       "help": "Use text mode when many Japanese songs come from NetEase or QQ.",
@@ -106,6 +124,8 @@
     },
     "aliasCatalog": {
       "title": "Artist alias catalog",
+      "loading": "Checking the alias catalog…",
+      "loadFailed": "Could not check the alias catalog: {{error}}",
       "description": "Downloads MusicBrainz (general artists), VocaDB (Vocaloid), UtaiteDB (utaite), and TouhouDB (Touhou) artist-name dumps and compiles a local alias index. Dumps download one at a time, each split into segments fetched in parallel because these hosts throttle per connection. Interrupted downloads resume from the last byte; unchanged completed dumps are skipped. Matching never downloads these dumps itself.",
       "download": "Download alias catalog",
       "redownload": "Download again",
@@ -118,7 +138,8 @@
       "idleReady": "{{count}} groups · {{sources}}",
       "downloadedAt": "Download date: {{date}}",
       "dumpDate": "Dump date: {{date}}",
-      "failed": "Download failed. The previous index is still in use.",
+      "firstFailed": "Download failed. Bundled aliases are still available.",
+      "failed": "Refresh failed. The previous index is still in use.",
       "cancelled": "Download cancelled.",
       "progressPercent": "{{percent}}%",
       "progressSize": "{{received}} / {{total}}",
@@ -138,6 +159,7 @@
     },
     "performance": {
       "title": "Performance and request pacing",
+      "integerError": "Enter a whole number from {{min}} to {{max}}.",
       "description": "These values apply to new matches, retries, cross-region song resolution, and playlist creation.",
       "concurrency": {
         "label": "Parallel tracks",
@@ -177,7 +199,7 @@
         "maxLabel": "Maximum random pause",
         "minTooltip": "Smallest additional pause that may be added between Apple request starts.",
         "maxTooltip": "Largest additional pause that may be added between Apple request starts.",
-        "rangeError": "Minimum random pause cannot be greater than maximum random pause. No settings were saved."
+        "rangeError": "The minimum pause must be less than or equal to the maximum pause."
       }
     },
     "save": "Save preferences",

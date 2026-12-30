@@ -1,29 +1,52 @@
-import { useMemo, useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { NormalizedTrack } from "../types";
 import TrackRow from "./TrackRow";
 
 type Props = {
   tracks: NormalizedTrack[];
+  matching: boolean;
+  deleting: boolean;
+  editing: boolean;
+  onEditingChange: (editing: boolean) => void;
   onUpdateTrack: (idx: number, patch: Partial<NormalizedTrack>) => Promise<void>;
   onDeleteIndices: (indices: number[]) => Promise<void>;
 };
 
 export default function TrackTable({
   tracks,
+  matching,
+  deleting,
+  editing,
+  onEditingChange,
   onUpdateTrack,
   onDeleteIndices,
 }: Props) {
   const [selected, setSelected] = useState<Set<number>>(new Set());
-  const [deleting, setDeleting] = useState(false);
-  const { t } = useTranslation("playlist");
+  const [confirming, setConfirming] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const deleteButton = useRef<HTMLButtonElement>(null);
+  const promptId = useId();
+  const { t } = useTranslation(["playlist", "common"]);
+  const locked = matching || deleting || confirming;
+  const allSelected = tracks.length > 0 && selected.size === tracks.length;
+  const rowKeys = useMemo(() => {
+    const occurrences = new Map<string, number>();
+    return tracks.map(({ source }) => {
+      const song = `${source.provider}:${source.songId ?? ""}`;
+      const occurrence = occurrences.get(song) ?? 0;
+      occurrences.set(song, occurrence + 1);
+      return `${song}:${occurrence}`;
+    });
+  }, [tracks]);
 
-  const allSelected = useMemo(
-    () => tracks.length > 0 && selected.size === tracks.length,
-    [tracks.length, selected.size],
-  );
+  function cancelDelete() {
+    setConfirming(false);
+    requestAnimationFrame(() => deleteButton.current?.focus());
+  }
 
   function toggleOne(idx: number) {
+    setDeleteError(null);
     setSelected((prev) => {
       const next = new Set(prev);
       if (next.has(idx)) {
@@ -36,6 +59,7 @@ export default function TrackTable({
   }
 
   function toggleAll() {
+    setDeleteError(null);
     if (allSelected) {
       setSelected(new Set());
     } else {
@@ -44,32 +68,72 @@ export default function TrackTable({
   }
 
   async function deleteSelected() {
-    if (selected.size === 0) return;
-    const indices = Array.from(selected).sort((a, b) => a - b);
-    setDeleting(true);
+    if (!confirming || editing || matching || deleting || selected.size === 0) return;
+    setConfirming(false);
     try {
-      await onDeleteIndices(indices);
+      await onDeleteIndices([...selected].sort((a, b) => a - b));
       setSelected(new Set());
-    } finally {
-      setDeleting(false);
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : String(err));
+      requestAnimationFrame(() => deleteButton.current?.focus());
     }
   }
 
   return (
     <div className="rounded-lg border border-slate-700 bg-slate-800">
       {selected.size > 0 && (
-        <div className="flex items-center justify-between border-b border-slate-700 bg-slate-800/80 px-4 py-2">
-          <span className="text-sm text-slate-300">
-            {t("selectedCount", { count: selected.size })}
-          </span>
-          <button
-            type="button"
-            onClick={deleteSelected}
-            disabled={deleting}
-            className="rounded-md bg-red-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-red-500 disabled:opacity-50"
-          >
-            {deleting ? t("deleting") : t("deleteSelected")}
-          </button>
+        <div
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-700 px-4 py-2 text-sm tabular-nums"
+          onKeyDown={(e) => {
+            if (confirming && e.key === "Escape") cancelDelete();
+          }}
+        >
+          {confirming ? (
+            <>
+              <span id={promptId}>{t("deletePrompt", { count: selected.size })}</span>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  autoFocus
+                  aria-describedby={promptId}
+                  onClick={cancelDelete}
+                  className="rounded-md border border-slate-600 px-3 py-1.5 hover:bg-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+                >
+                  {t("common:actions.cancel")}
+                </button>
+                <button
+                  type="button"
+                  aria-describedby={promptId}
+                  disabled={matching || deleting || editing}
+                  onClick={deleteSelected}
+                  className="rounded-md bg-red-600 px-3 py-1.5 font-medium text-white hover:bg-red-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 disabled:opacity-50"
+                >
+                  {t("confirmDelete")}
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <span className="text-slate-300">{t("selectedCount", { count: selected.size })}</span>
+              <button
+                ref={deleteButton}
+                type="button"
+                onClick={() => {
+                  setDeleteError(null);
+                  setConfirming(true);
+                }}
+                disabled={locked || editing}
+                className="rounded-md bg-red-600 px-3 py-1.5 font-medium text-white hover:bg-red-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 disabled:opacity-50"
+              >
+                {deleting ? t("deleting") : t("deleteSelected")}
+              </button>
+            </>
+          )}
+          {deleteError && (
+            <div role="alert" className="w-full rounded-md border border-red-500/40 bg-red-500/10 px-3 py-2 wrap-anywhere text-red-200">
+              {t("deleteFailed")} {deleteError}
+            </div>
+          )}
         </div>
       )}
       <div className="overflow-x-auto">
@@ -79,7 +143,8 @@ export default function TrackTable({
               <th className="px-3 py-2 w-10">
                 <input
                   type="checkbox"
-                  className="h-4 w-4 accent-indigo-500"
+                  disabled={locked || tracks.length === 0}
+                  className="h-4 w-4 accent-indigo-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
                   checked={allSelected}
                   onChange={toggleAll}
                   aria-label={t("selectAll")}
@@ -105,8 +170,10 @@ export default function TrackTable({
             ) : (
               tracks.map((track, i) => (
                 <TrackRow
-                  key={`${track.source.provider}-${track.source.songId ?? i}`}
+                  key={rowKeys[i]}
                   track={track}
+                  disabled={locked}
+                  onEditingChange={onEditingChange}
                   index={i}
                   selected={selected.has(i)}
                   onToggleSelect={() => toggleOne(i)}

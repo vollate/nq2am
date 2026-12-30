@@ -4,7 +4,9 @@
     "fetch": "Fetch",
     "tasks": "Tasks",
     "settings": "Settings",
-    "resume": "Resume"
+    "resume": "Resume",
+    "resumeTitle": "Resume: {{name}}",
+    "playlistFallback": "Untitled playlist"
   },
   "provider": {
     "qq": "QQ Music",
@@ -12,8 +14,10 @@
     "apple": "Apple Music"
   },
   "status": {
-    "connected": "connected",
-    "disconnected": "disconnected"
+    "provider": "{{provider}}: {{status}}",
+    "unknown": "Status unknown",
+    "connected": "Connected",
+    "disconnected": "Disconnected"
   },
   "language": {
     "label": "Language",

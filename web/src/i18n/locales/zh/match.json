@@ -4,8 +4,13 @@
     "start": "Agent 匹配（{{count}}）",
     "scopeLabel": "Agent 匹配范围",
     "source": "Agent",
-    "billing": "Agent 按所选范围处理歌曲，使用 Codex 订阅额度或所配置的兼容服务（可能计费）。选择「已选择」可仅处理勾选歌曲。仅验证通过的成功匹配会替换原结果；运行日志包含歌曲及模型上下文。",
+    "billing": "Agent 匹配会消耗 Codex 订阅额度或使用已配置的兼容服务（可能收费）。选「已选择」仅处理勾选歌曲。仅经核验的匹配会替换原结果。本地日志含歌曲信息和模型上下文。",
     "configure": "请先在设置页配置 Agent 模型",
+    "checking": "正在检查 Agent 设置…",
+    "settingsFailed": "无法加载 Agent 设置。",
+    "started": "Agent 已启动，正在刷新状态…",
+    "cancelRequested": "已请求取消，正在刷新 Agent 状态…",
+    "progress": "Agent 匹配进度",
     "cancel": "取消 Agent",
     "summary": "匹配 {{matched}} · 无匹配 {{noMatch}} · 执行失败 {{failed}}",
     "legacyUndecided": "旧版未判定 {{count}}",
@@ -14,6 +19,8 @@
     "identityNotVerified": "现有署名、版本或时长证据不足以确认是同一录音。",
     "logs": "本地日志（不自动清理）：",
     "copy": "复制路径",
+    "copied": "已复制",
+    "details": "复核与证据",
     "copyFailed": "复制失败，请手动选择路径复制",
     "evidence": "证据引用",
     "review": "独立模型复核（仅评估候选）：{{verdict}}",
@@ -38,11 +45,15 @@
     }
   },
   "loading": "正在加载匹配报告…",
+  "refreshFailed": "无法刷新任务状态：{{error}}",
+  "refresh": "刷新",
+  "selectionFailed": "无法保存所选结果：{{error}}",
   "matchFailed": "匹配失败：{{error}}",
   "unknownError": "未知错误",
   "backToRetry": "返回歌单重试",
   "matching": {
     "title": "正在匹配到 Apple Music…",
+    "label": "Apple Music 匹配进度",
     "progress": "已处理 {{processed}} / {{total}} 首",
     "starting": "正在开始…",
     "background": "你可以离开此页面 —— 匹配将在后台继续。"
@@ -67,6 +78,7 @@
     "pending": "待处理"
   },
   "tabs": {
+    "label": "按匹配状态筛选歌曲",
     "all": "全部（{{count}}）",
     "ambiguous": "存在歧义（{{count}}）",
     "score_rejected": "评分未通过（{{count}}）",
@@ -79,6 +91,7 @@
   "emptyRequestFailed": "没有请求失败的歌曲。",
   "emptyNotFound": "没有未找到的歌曲。",
   "reselect": "重新选择",
+  "reselectTrack": "为《{{name}}》重新选择版本",
   "reselectTitle": "重新选择版本",
   "noMatch": "标记为不匹配",
   "noMatchSelected": "✓ 已标记不匹配",
@@ -88,7 +101,7 @@
     "name": "名称",
     "artists": "艺术家",
     "status": "状态",
-    "appleIdReason": "Apple ID / 原因"
+    "appleIdReason": "Apple Music ID / 原因"
   },
   "manual": "（手动）",
   "nativeNotice": "在歌曲的母语区域找到。会正确加入，但你的资料库会按账号区域的语言显示。",
@@ -119,13 +132,16 @@
   "exportUnmatchedTitle": "把未匹配的曲目导出为可移植的 .json 文件",
   "createPlaylist": "创建 Apple Music 歌单",
   "creating": "正在创建…",
-  "createdMessage": "已创建 Apple Music 歌单{{idSuffix}}。",
-  "createdIdSuffix": "（ID：{{playlistId}}）",
+  "creatingNotice": "正在创建 Apple Music 歌单…",
+  "createAnother": "再创建一个 Apple Music 歌单",
+  "retryCreate": "重试创建 Apple Music 歌单",
+  "createdMessage": "已创建 Apple Music 歌单。",
+  "createdIdSuffix": "ID：{{playlistId}}",
   "createDialog": {
     "title": "创建 Apple Music 歌单",
-    "name": "歌单名称",
+    "name": "歌单名称（必填）",
     "nameRequired": "请输入歌单名称。",
-    "description": "描述",
+    "description": "歌单描述（选填）",
     "cancel": "取消",
     "confirm": "创建歌单",
     "creating": "正在创建…",
@@ -145,8 +161,9 @@
     "choose": "选择",
     "exact": "完全一致",
     "open": "打开 ↗",
+    "openLabel": "在新标签页中打开 Apple Music 上的《{{name}}》",
     "score": "评分 {{score}}",
     "version": "版本：{{version}}",
-    "explicit": "E"
+    "explicit": "含露骨内容"
   }
 }

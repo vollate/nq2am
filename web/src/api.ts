@@ -15,6 +15,17 @@ import type {
   TaskSummary,
 } from "./types";
 
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly statusText: string,
+    readonly detail: string,
+  ) {
+    super(`Request failed (${status} ${statusText}) ${detail}`.trim());
+    this.name = "ApiError";
+  }
+}
+
 async function request<T>(
   url: string,
   init?: RequestInit,
@@ -33,9 +44,7 @@ async function request<T>(
     } catch {
       // ignore
     }
-    throw new Error(
-      `Request failed (${res.status} ${res.statusText}) ${detail}`.trim(),
-    );
+    throw new ApiError(res.status, res.statusText, detail);
   }
   if (res.status === 204) {
     return undefined as T;
@@ -131,8 +140,8 @@ export const api = {
   async deleteTracks(
     playlistId: string,
     indices: number[],
-  ): Promise<NormalizedPlaylist> {
-    return request<NormalizedPlaylist>(
+  ): Promise<{ success: boolean }> {
+    return request<{ success: boolean }>(
       `/api/playlists/${encodeURIComponent(playlistId)}/tracks`,
       {
         method: "DELETE",
