@@ -1,5 +1,12 @@
 # 仓库协作规则
 
+## WebUI 设计与审查
+
+- 对 `web/` 下的用户可见改动，使用 [nq2am-ui-design](.agents/skills/nq2am-ui-design/SKILL.md)。产品流程见 [PRODUCT.md](.agents/skills/nq2am-ui-design/PRODUCT.md)，视觉与交互规范见 [DESIGN.md](.agents/skills/nq2am-ui-design/DESIGN.md)。
+- 明确当前任务、可见范围、主操作与恢复路径；使用渐进式披露降低视觉噪音，同时保持歌单与匹配列表的高可读信息密度。保留显式用户决策（手动选曲、标记不匹配、按需触发 Agent 匹配、创建 Apple Music 歌单）以及普通匹配与 Agent 匹配的明确区分。
+- 按需结合 [Impeccable](.agents/skills/impeccable/SKILL.md)。在仓库根目录使用 `.agents/skills/impeccable/scripts/impeccable context --target '.agents/skills/nq2am-ui-design/SKILL.md'` 加载上下文，并分别检查受影响的 `web/` 文件；指南统一保存在该 skill 目录中。仓库规则优先。
+- 审查任务只输出发现与建议，不修改源码；UI 修改后需在中英文下对比桌面端与移动端行为，并用 `pnpm run build:web` 验证构建，严格遵守下方禁止新增测试的规定。
+
 ## 唯一匹配评测：356 首真实网易云歌单
 
 主代理和子代理只准使用 `scripts/agent-playlist-eval.mjs` 对指定的 **356 首真实歌单**做全量评测。禁止运行其他匹配评测，包括 smoke test、10 题合成目录、生成数据、模拟服务、离线回放和抽样子集。不得用回归测试通过数、构建成功或历史成绩证明匹配效果。

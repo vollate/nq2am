@@ -1,0 +1,4 @@
+interface:
+  display_name: "nq2am UI Design"
+  short_description: "Review and refine nq2am WebUI workflows, clarity, accessibility and density"
+  default_prompt: "Use $nq2am-ui-design to audit the nq2am WebUI across desktop and mobile in English and Chinese for hierarchy, accessibility, responsive layout and workflow clarity."
